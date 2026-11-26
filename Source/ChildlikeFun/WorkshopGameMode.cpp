@@ -1,0 +1,1527 @@
+#include "WorkshopGameMode.h"
+
+#include "Camera/CameraComponent.h"
+#include "Components/InputComponent.h"
+#include "Components/PoseableMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/TextRenderComponent.h"
+#include "EnhancedInputComponent.h"
+#include "Engine/Canvas.h"
+#include "Engine/Engine.h"
+#include "Engine/Font.h"
+#include "Engine/StaticMesh.h"
+#include "GameFramework/PlayerController.h"
+#include "HAL/PlatformMisc.h"
+#include "HeadMountedDisplayFunctionLibrary.h"
+#include "InputAction.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "MotionControllerComponent.h"
+#include "ProceduralMeshComponent.h"
+#include "ToyScene.h"
+#include "UObject/ConstructorHelpers.h"
+
+#if PLATFORM_ANDROID
+#include "OpenXRBlueprintFunctionLibrary.h"
+#endif
+
+#if PLATFORM_ANDROID
+#include <sys/system_properties.h>
+#endif
+
+#if WITH_EDITOR
+#include "Editor.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/Paths.h"
+#include "PlayInEditorDataTypes.h"
+#endif
+
+namespace
+{
+const TCHAR* ToyNames[] = {TEXT("YO-YO"), TEXT("SPINNING TOP"), TEXT("RALLY CAR"), TEXT("3x3 CUBE")};
+
+#if WITH_EDITOR
+FAutoConsoleCommand WorkshopSmokeCommand(TEXT("Childlike.SmokeTest"),
+    TEXT("Run the standalone workshop smoke test. Pass Rendered to capture a memory report with Metal enabled."),
+    FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+    {
+        if (!GEditor || GEditor->IsPlaySessionInProgress() || GEditor->PlayWorld)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("Stop the existing play session before running the workshop smoke test."));
+            return;
+        }
+
+        FRequestPlaySessionParams Session;
+        Session.SessionDestination = EPlaySessionDestinationType::NewProcess;
+        const FString LogPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Smoke-Editor.log"));
+        const TCHAR* RenderOptions = Args.Contains(TEXT("Rendered"))
+            ? TEXT("-nohighdpi -ExecCmds=\"MemReport -full\"") : TEXT("-nullrhi");
+        Session.AdditionalStandaloneCommandLineParameters = FString::Printf(
+            TEXT("-ChildlikeSmoke %s -nosound -unattended -abslog=\"%s\""), RenderOptions, *LogPath);
+        UE_LOG(LogTemp, Display, TEXT("Workshop smoke test log: %s"), *LogPath);
+        GEditor->RequestPlaySession(Session);
+    }));
+#endif
+
+UChildlikeToyScene* ToysFor(const UObject* Context)
+{
+    const AWorkshopGameMode* Mode = Context->GetWorld()->GetAuthGameMode<AWorkshopGameMode>();
+    return Mode ? Mode->GetToys() : nullptr;
+}
+}
+
+AWorkshopPawn::AWorkshopPawn()
+    : BuilderPiece(EWorkshopPiece::Domino)
+{
+    PrimaryActorTick.bCanEverTick = true;
+    SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("TrackingOrigin")));
+    Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Head"));
+    Camera->SetupAttachment(GetRootComponent());
+    Camera->bUsePawnControlRotation = false;
+    Camera->SetFieldOfView(82.0f);
+
+    RoomFadePlane = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("RoomViewFade"));
+    RoomFadePlane->SetupAttachment(Camera);
+    RoomFadePlane->SetRelativeLocation(FVector(23.0, 0, 0));
+    RoomFadePlane->SetRelativeRotation(FRotator(90, 0, 0));
+    RoomFadePlane->SetRelativeScale3D(FVector(1.20));
+    RoomFadePlane->SetCastShadow(false);
+    RoomFadePlane->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    RoomFadePlane->SetTranslucentSortPriority(100);
+    RoomFadePlane->SetHiddenInGame(true);
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Plane(TEXT("/Engine/BasicShapes/Plane.Plane"));
+    RoomFadePlane->SetStaticMesh(Plane.Object);
+
+    CreatePicoHands();
+    CreateToyLabel();
+    CreateGazeDot();
+}
+
+void AWorkshopPawn::BeginPlay()
+{
+    Super::BeginPlay();
+    BuildControllerHands();
+#if PLATFORM_ANDROID
+    ConfigureSimulatorInput();
+#endif
+    InitializeInterface();
+    Trials.LoadRecord();
+    LoadJourney();
+    SetXRMode(UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayEnabled());
+}
+
+void AWorkshopPawn::CreateToyLabel()
+{
+    ToyLabel = CreateDefaultSubobject<UTextRenderComponent>(TEXT("ToyName"));
+    ToyLabel->SetupAttachment(GetRootComponent());
+    ToyLabel->SetHorizontalAlignment(EHTA_Center);
+    ToyLabel->SetVerticalAlignment(EVRTA_TextCenter);
+    ToyLabel->SetTextRenderColor(FColor(255, 240, 212));
+    ToyLabel->SetWorldSize(2.8f);
+    ToyLabel->SetCastShadow(false);
+
+    ToyLabelPlate = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("ToyNameBackground"));
+    ToyLabelPlate->SetupAttachment(ToyLabel);
+    ToyLabelPlate->SetRelativeLocation(FVector(-0.8, 0, 0));
+    ToyLabelPlate->SetRelativeScale3D(FVector(0.01, 0.39, 0.082));
+    ToyLabelPlate->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    ToyLabelPlate->SetCastShadow(false);
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Cube(TEXT("/Engine/BasicShapes/Cube.Cube"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> Surface(TEXT("/Game/Materials/InterfaceSurface.InterfaceSurface"));
+    ToyLabelPlate->SetStaticMesh(Cube.Object);
+    ToyLabelPlate->SetMaterial(0, Surface.Object);
+    ToyLabelProgress = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("ToyNameProgress"));
+    ToyLabelProgress->SetupAttachment(ToyLabel);
+    ToyLabelProgress->SetStaticMesh(Cube.Object);
+    ToyLabelProgress->SetMaterial(0, Surface.Object);
+    ToyLabelProgress->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    ToyLabelProgress->SetCastShadow(false);
+    CreatePlayCard(Cube.Object, Surface.Object);
+    ToyLabel->SetHiddenInGame(true, true);
+}
+
+void AWorkshopPawn::CreateGazeDot()
+{
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Sphere(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> Surface(TEXT("/Game/Materials/InterfaceSurface.InterfaceSurface"));
+    GazeDotOutline = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("GazeDotOutline"));
+    GazeDot = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("GazeDot"));
+    for (UStaticMeshComponent* Part : {GazeDot.Get(), GazeDotOutline.Get()})
+    {
+        Part->SetupAttachment(Camera);
+        Part->SetStaticMesh(Sphere.Object);
+        Part->SetMaterial(0, Surface.Object);
+        Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Part->SetCastShadow(false);
+        Part->SetHiddenInGame(true);
+    }
+    PlaceGazeDot(208.0, false);
+}
+
+void AWorkshopPawn::PlaceGazeDot(double Distance, bool bFocused)
+{
+    Distance = FMath::Clamp(Distance, 22.0, bEmulatorGaze ? 61.0 : 82.0);
+    const double Scale = Distance / 105.0 * (bEmulatorGaze ? 1.53 : 1.24);
+    const double Diameter = (bFocused ? 0.014 : 0.010) * Scale;
+    const FVector LocalRay = Camera->GetComponentQuat().UnrotateVector(InteractionDirection);
+    GazeDot->SetRelativeLocation(LocalRay * (Distance - 0.22));
+    GazeDot->SetRelativeRotation(LocalRay.Rotation());
+    GazeDot->SetRelativeScale3D(FVector(0.002, Diameter, Diameter));
+    GazeDotOutline->SetRelativeLocation(LocalRay * Distance);
+    GazeDotOutline->SetRelativeRotation(LocalRay.Rotation());
+    GazeDotOutline->SetRelativeScale3D(FVector(0.002, 0.016 * Scale, 0.016 * Scale));
+}
+
+bool AWorkshopPawn::GetControllerGripPose(int32 Index, FTransform& Pose, bool* bPlaceholder) const
+{
+    if (bPlaceholder)
+    {
+        *bPlaceholder = false;
+    }
+#if PLATFORM_ANDROID
+    if (bSimulatingHands)
+    {
+        Pose = SimulatedHands[Index];
+        return true;
+    }
+#endif
+    const UMotionControllerComponent* Grip = HandGripSources[Index];
+    const bool bTracked = Grip && Grip->IsTracked();
+    if (!bTracked && !bEmulatorGaze)
+    {
+        return false;
+    }
+    if (bTracked)
+    {
+        Pose = Grip->GetComponentTransform();
+    }
+    const UMotionControllerComponent* OtherGrip = HandGripSources[1 - Index];
+    if (!bTracked || (OtherGrip && OtherGrip->IsTracked() && Pose.GetLocation().Equals(OtherGrip->GetComponentLocation(), 0.5)))
+    {
+        // The emulator can return the same placeholder pose for both controllers.
+        if (bPlaceholder)
+        {
+            *bPlaceholder = true;
+        }
+        const double Side = Index == 0 ? -1.0 : 1.0;
+        const FTransform& View = Camera->GetComponentTransform();
+        Pose = FTransform(View.GetRotation() * FRotator(9, -Side * 22, Side * 28).Quaternion(),
+            View.TransformPositionNoScale(FVector(58, Side * 24, -17)));
+    }
+    return true;
+}
+
+FVector AWorkshopPawn::PinchOffset(int32 Index)
+{
+    return FVector(10.6, Index == 0 ? 2.4 : -2.4, -0.9);
+}
+
+FVector AWorkshopPawn::IndexTipOffset(int32 Index)
+{
+    return FVector(12.9, (Index == 0 ? 1.0 : -1.0) * 2.38 * 1.15, -2.58);
+}
+
+bool AWorkshopPawn::IsControllerPinching(int32 Index) const
+{
+    return Index == 0 ? bLeftPinching : bHoldingBridge || (HeldToy != INDEX_NONE && (HeldToy != 0 || bHoldingYoYoSpool));
+}
+
+FTransform AWorkshopPawn::YoYoGrip() const
+{
+    const FTransform& Grip = Grips[1].Pose;
+    const FHand& Hand = Hands[1];
+    if (Hand.bTracked && !Hand.MiddleAxis.IsNearlyZero())
+    {
+        const FQuat Rotation = FRotationMatrix::MakeFromYX(Grip.GetRotation().GetRightVector(), Hand.MiddleAxis).ToQuat();
+        return FTransform(Rotation, Hand.MiddleKnuckle);
+    }
+    return FTransform(Grip.GetRotation(), Grip.TransformPositionNoScale(FVector(-1.5, 1.6, 0.78)));
+}
+
+void AWorkshopPawn::UpdateGripMotion(int32 Index, float Dt)
+{
+    const FHand& Hand = Hands[Index];
+    FGripMotion& Motion = Grips[Index];
+    FTransform Pose;
+    FVector Tip = FVector::ZeroVector;
+    FVector PinchSpan = FVector::ZeroVector;
+    EGripSource Source = EGripSource::None;
+    if (Hand.bTracked)
+    {
+        Pose = FTransform(Hand.Wrist, Hand.Pinch);
+        Tip = Hand.IndexTip;
+        PinchSpan = Hand.IndexTip - Hand.ThumbTip;
+        Source = EGripSource::Hand;
+    }
+    else
+    {
+        bool bPlaceholder = false;
+        if (GetControllerGripPose(Index, Pose, &bPlaceholder))
+        {
+            const FVector Offset = IsControllerPinching(Index) ? PinchOffset(Index) + FVector(0.68, 0, 0.64)
+                : IndexTipOffset(Index);
+            Tip = Pose.TransformPositionNoScale(Offset);
+            Pose.SetLocation(Pose.TransformPositionNoScale(PinchOffset(Index)));
+            Source = bPlaceholder ? EGripSource::Placeholder : EGripSource::Controller;
+        }
+    }
+
+    const FVector Delta = Pose.GetLocation() - Motion.Pose.GetLocation();
+    FQuat Rotation = (Pose.GetRotation() * Motion.Pose.GetRotation().Inverse()).GetNormalized();
+    Rotation.EnforceShortestArcWith(FQuat::Identity);
+    FVector Axis;
+    double Angle;
+    Rotation.ToAxisAndAngle(Axis, Angle);
+    Motion.bContinuous = Source != EGripSource::None && Source != EGripSource::Placeholder
+        && Source == Motion.Source && Dt >= 0.001f && Dt < 0.12f
+        && Delta.SizeSquared() < FMath::Square(45.0) && Angle < 2.25;
+    Motion.WristDelta = Motion.bContinuous ? Rotation : FQuat::Identity;
+    Motion.PreviousTip = Motion.bContinuous ? Motion.Tip : Tip;
+    Motion.PreviousPinchSpan = Motion.bContinuous ? Motion.PinchSpan : PinchSpan;
+    const double Weight = 1.0 - FMath::Exp(-44.0 * Dt);
+    Motion.TipVelocity = Motion.bContinuous ? ((Tip - Motion.PreviousTip) / Dt).GetClampedToMaxSize(750.0)
+        : FVector::ZeroVector;
+    Motion.LinearVelocity = Motion.bContinuous
+        ? FMath::Lerp(Motion.LinearVelocity, (Delta / Dt).GetClampedToMaxSize(750.0), Weight) : FVector::ZeroVector;
+    Motion.AngularVelocity = Motion.bContinuous
+        ? FMath::Lerp(Motion.AngularVelocity, (Axis * (Angle / Dt)).GetClampedToMaxSize(110.0), Weight) : FVector::ZeroVector;
+    Motion.Tip = Tip;
+    Motion.PinchSpan = PinchSpan;
+    Motion.Source = Source;
+    if (Source != EGripSource::None)
+    {
+        Motion.Pose = Pose;
+    }
+}
+
+void AWorkshopPawn::UpdateHeldTop(UChildlikeToyScene& Toys, float Dt)
+{
+    const FHand& Hand = Hands[1];
+    const FGripMotion& Grip = Grips[1];
+    if (Hand.bTracked && Hand.bPinching)
+    {
+        const FVector Axis = Toys.GetTopAxis();
+        const FVector Before = FVector::VectorPlaneProject(Grip.WristDelta.RotateVector(Grip.PreviousPinchSpan), Axis);
+        const FVector Now = FVector::VectorPlaneProject(Grip.PinchSpan, Axis);
+        double Roll = 0.0;
+        if (bTopFingerGrip && Grip.bContinuous && Dt >= 0.001f && Before.SizeSquared() > 0.36 && Now.SizeSquared() > 0.36)
+        {
+            const double Step = FMath::Atan2(Axis | FVector::CrossProduct(Before, Now), Before | Now);
+            if (FMath::Abs(Step) < 1.45)
+            {
+                Roll = Step;
+            }
+        }
+        TopFingerRoll = FMath::UnwindRadians(TopFingerRoll + Roll);
+        const double Spin = Dt >= 0.001f ? FMath::Clamp(Roll / Dt, -110.0, 110.0) : 0.0;
+        TopFingerSpin = FMath::Lerp(TopFingerSpin, Spin, 1.0 - FMath::Exp(-60.0 * Dt));
+        bTopFingerGrip = true;
+    }
+    else if (bTopFingerGrip)
+    {
+        bTopFingerGrip = false;
+        TopFingerSpin = 0.0;
+    }
+    if (Grip.Source != EGripSource::None)
+    {
+        Toys.MoveGrip(1, Grip.Pose, Grip.LinearVelocity, TopFingerRoll);
+    }
+}
+
+void AWorkshopPawn::UpdateHeldCube(UChildlikeToyScene& Toys, float Dt)
+{
+    const FGripMotion& Left = Grips[0];
+    const bool bPinched = Left.Source != EGripSource::None && (bLeftPinching || Hands[0].bPinching);
+    const bool bMovingIndex = Left.bContinuous && Left.TipVelocity.SizeSquared() >= FMath::Square(bSweepingCube ? 8.0 : 18.0);
+    if (bDraggingCube)
+    {
+        if (bSweepingCube ? !bPinched && bMovingIndex : bPinched)
+        {
+            bDraggingCube = Toys.MoveCubeDrag(bSweepingCube ? Left.Tip : Left.Pose.GetLocation(), bSweepingCube ? Dt : 0.0f);
+        }
+        else
+        {
+            Toys.ReleaseCubeDrag(Left.Source != EGripSource::None && Left.Source != EGripSource::Placeholder);
+            bDraggingCube = false;
+        }
+        bSweepingCube &= bDraggingCube;
+        return;
+    }
+    if (bPinched)
+    {
+        bDraggingCube = Toys.BeginCubeDrag(Left.Pose.GetLocation());
+    }
+    else if (bMovingIndex && Toys.BeginCubeDrag(Left.PreviousTip, Left.Tip - Left.PreviousTip))
+    {
+        bSweepingCube = bDraggingCube = Toys.MoveCubeDrag(Left.Tip, Dt);
+    }
+}
+
+void AWorkshopPawn::UpdateSpatialToys(UChildlikeToyScene& Toys, float Dt)
+{
+    if (bHoldingBridge && Grips[1].Source != EGripSource::None)
+    {
+        Toys.MoveBridge(Grips[1].Pose);
+    }
+    if (HeldToy != 2 && Dt > 0.0f)
+    {
+        for (int32 Index = 0; Index < 2; ++Index)
+        {
+            if (Index == 1 && HeldToy != INDEX_NONE)
+            {
+                continue;
+            }
+            const FGripMotion& Grip = Grips[Index];
+            const bool bPushed = Grip.bContinuous && Toys.PushCar(Grip.PreviousTip, Grip.Tip, Grip.TipVelocity, Dt);
+            if (bPushed && HeldToy == INDEX_NONE)
+            {
+                SelectedToy = 2;
+            }
+        }
+    }
+
+    if (HeldToy != INDEX_NONE)
+    {
+        FocusedToy = INDEX_NONE;
+        const FGripMotion& Right = Grips[1];
+        if (HeldToy == 0)
+        {
+            bHoldingYoYoSpool = Toys.IsYoYoInHand();
+            if (Right.Source != EGripSource::None)
+            {
+                const FTransform Anchor = YoYoGrip();
+                const FVector Offset = Anchor.GetLocation() - Right.Pose.GetLocation();
+                Toys.MoveGrip(0, Anchor, Right.LinearVelocity + FVector::CrossProduct(Right.AngularVelocity, Offset));
+            }
+        }
+        else if (HeldToy == 1)
+        {
+            UpdateHeldTop(Toys, Dt);
+        }
+        else if (Right.Source != EGripSource::None)
+        {
+            Toys.MoveGrip(HeldToy, Right.Pose, Right.LinearVelocity);
+        }
+        if (HeldToy == 3)
+        {
+            UpdateHeldCube(Toys, Dt);
+        }
+    }
+
+    UpdatePlayCard(Toys, Dt);
+}
+
+const TCHAR* AWorkshopPawn::ToyName(int32 Index)
+{
+    return ToyNames[Index];
+}
+
+#if PLATFORM_ANDROID
+void AWorkshopPawn::ConfigureSimulatorInput()
+{
+#if !UE_BUILD_SHIPPING
+    bStartSimulatorHands = FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSimControls"));
+#endif
+    char IsEmulator[PROP_VALUE_MAX] = {};
+    __system_property_get("ro.kernel.qemu", IsEmulator);
+    bEmulatorGaze = FCStringAnsi::Strcmp(IsEmulator, "1") == 0 && !bStartSimulatorHands
+        && !FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmoke"));
+    if (bEmulatorGaze)
+    {
+        UE_LOG(LogTemp, Display, TEXT("CHILDLIKE EMULATOR MOUSE CONTROLS READY"));
+    }
+}
+#endif
+
+void AWorkshopPawn::SetXRMode(bool bEnabled)
+{
+    bUsingXR = bEnabled;
+    Camera->bLockToHmd = bUsingXR;
+    GazeDot->SetHiddenInGame(!bUsingXR);
+    GazeDotOutline->SetHiddenInGame(!bUsingXR);
+    if (bUsingXR)
+    {
+        UHeadMountedDisplayFunctionLibrary::SetTrackingOrigin(EHMDTrackingOrigin::LocalFloor);
+        SetActorLocationAndRotation(FVector::ZeroVector, FRotator::ZeroRotator);
+        Camera->SetRelativeLocationAndRotation(FVector::ZeroVector, FRotator::ZeroRotator);
+    }
+    else
+    {
+        FadeRoomView(0.0f);
+        RoomViewBounds = FBox(ForceInit);
+        bWallFade = false;
+        if (UChildlikeToyScene* Toys = ToysFor(this))
+        {
+            if (bJourneyActive)
+            {
+                LeaveJourney(*Toys);
+            }
+            ReleaseHeldToy(*Toys, false);
+            if (BuilderPanel != EBuilderPanel::Closed)
+            {
+                ActivateBuilderAction(*Toys, EPlayAction::BuilderExit, INDEX_NONE);
+            }
+            if (bHoldingBridge)
+            {
+                FinishBridgePlacement(*Toys, INDEX_NONE);
+            }
+        }
+        HidePlayCard();
+        bEmulatorTableCar = bRightHandWasPinching = false;
+#if PLATFORM_ANDROID
+        StopEmulatorToyMotion();
+#endif
+        FocusedToy = INDEX_NONE;
+        for (int32 Index = 0; Index < UE_ARRAY_COUNT(Hands); ++Index)
+        {
+            Hands[Index] = FHand{};
+            Grips[Index] = FGripMotion{};
+            if (HandModels[Index])
+            {
+                HandModels[Index]->SetHiddenInGame(true);
+                HandModels[Index]->SetComponentTickEnabled(false);
+            }
+            if (ControllerHands[Index])
+            {
+                ControllerHands[Index]->SetHiddenInGame(true);
+            }
+        }
+        SetActorLocationAndRotation(FVector::ZeroVector, FRotator::ZeroRotator);
+        Camera->SetRelativeLocationAndRotation(FVector(0, 0, 148), FRotator(-23, 0, 0));
+    }
+    UE_LOG(LogTemp, Display, TEXT("CHILDLIKE INPUT MODE: %s"), bUsingXR ? TEXT("OpenXR") : TEXT("Desktop"));
+}
+
+void AWorkshopPawn::SelectToy(int32 Index)
+{
+    if (bUsingXR)
+    {
+        return;
+    }
+    SelectedToy = Index;
+    bActionHeld = false;
+}
+
+void AWorkshopPawn::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    const bool bXREnabled = UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayEnabled();
+    if (bUsingXR != bXREnabled)
+    {
+        SetXRMode(bXREnabled);
+    }
+    UChildlikeToyScene* Toys = ToysFor(this);
+    if (!Toys)
+    {
+        return;
+    }
+    if (bUsingXR)
+    {
+#if PLATFORM_ANDROID
+        if (bStartSimulatorHands && Camera->GetComponentLocation().Z > 30)
+        {
+            StartSimulatorHands();
+            bStartSimulatorHands = false;
+        }
+        const EHandAction Arrival = MoveSimulatorHands(DeltaSeconds);
+#endif
+        UpdateShowcaseFollow(*Toys, DeltaSeconds);
+        UpdateRoomView(*Toys);
+        ReadHands();
+        UpdateGripMotion(0, DeltaSeconds);
+        UpdateGripMotion(1, DeltaSeconds);
+        UpdateHandPickup(*Toys);
+        UpdateSpatialToys(*Toys, DeltaSeconds);
+#if PLATFORM_ANDROID
+        FinishSimulatorMotion(*Toys, Arrival);
+#endif
+        UpdateTrial(*Toys, DeltaSeconds);
+        UpdateChain(*Toys, DeltaSeconds);
+        UpdateShowcaseFeedback(*Toys);
+        UpdateBuildTrial(*Toys);
+    }
+    else if (bDesktopYoYo)
+    {
+        const FVector Velocity = DesktopTugRemaining > 0 ? FVector(0, 0, 118) : FVector::ZeroVector;
+        DesktopYoYoGrip.AddToTranslation(Velocity * FMath::Min(DeltaSeconds, DesktopTugRemaining));
+        DesktopTugRemaining = FMath::Max(0.0f, DesktopTugRemaining - DeltaSeconds);
+        Toys->MoveGrip(0, DesktopYoYoGrip, Velocity);
+    }
+}
+
+void AWorkshopPawn::SetupPlayerInputComponent(UInputComponent* Input)
+{
+    Super::SetupPlayerInputComponent(Input);
+    Input->BindKey(EKeys::One, IE_Pressed, this, &AWorkshopPawn::SelectYoYo);
+    Input->BindKey(EKeys::Two, IE_Pressed, this, &AWorkshopPawn::SelectTop);
+    Input->BindKey(EKeys::Three, IE_Pressed, this, &AWorkshopPawn::SelectCar);
+    Input->BindKey(EKeys::Four, IE_Pressed, this, &AWorkshopPawn::SelectCube);
+    Input->BindKey(EKeys::SpaceBar, IE_Pressed, this, &AWorkshopPawn::PressPrimaryInput);
+    Input->BindKey(EKeys::SpaceBar, IE_Released, this, &AWorkshopPawn::ReleasePrimaryInput);
+    Input->BindKey(EKeys::Q, IE_Pressed, this, &AWorkshopPawn::SecondaryAction);
+    Input->BindKey(EKeys::R, IE_Pressed, this, &AWorkshopPawn::ResetToy);
+    Input->BindKey(EKeys::Tab, IE_Pressed, this, &AWorkshopPawn::NextCubeFace);
+    Input->BindKey(EKeys::E, IE_Pressed, this, &AWorkshopPawn::ConfirmOrGrab);
+
+    Input->BindKey(EKeys::F, IE_Pressed, this, &AWorkshopPawn::Scramble);
+    UEnhancedInputComponent* Enhanced = CastChecked<UEnhancedInputComponent>(Input);
+    auto LoadAction = [](const TCHAR* Name)
+    {
+        return LoadObject<UInputAction>(nullptr, *FString::Printf(TEXT("/Game/Input/IA_%s.IA_%s"), Name, Name));
+    };
+
+    const UInputAction* Play = LoadAction(TEXT("PlayToy"));
+    const UInputAction* LeftPinch = LoadAction(TEXT("LeftPinch"));
+    Enhanced->BindAction(LoadAction(TEXT("GrabToy")), ETriggerEvent::Started, this, &AWorkshopPawn::ConfirmOrGrab);
+    Enhanced->BindAction(Play, ETriggerEvent::Started, this, &AWorkshopPawn::PressPrimaryInput);
+    Enhanced->BindAction(Play, ETriggerEvent::Completed, this, &AWorkshopPawn::ReleasePrimaryInput);
+    Enhanced->BindAction(LeftPinch, ETriggerEvent::Started, this, &AWorkshopPawn::PinchLeft);
+    Enhanced->BindAction(LeftPinch, ETriggerEvent::Completed, this, &AWorkshopPawn::ReleaseLeftPinch);
+    Enhanced->BindAction(LeftPinch, ETriggerEvent::Canceled, this, &AWorkshopPawn::ReleaseLeftPinch);
+    Enhanced->BindAction(LoadAction(TEXT("ResetToy")), ETriggerEvent::Started, this, &AWorkshopPawn::ResetToy);
+#if PLATFORM_ANDROID
+    if (const UInputAction* HandConfirm = LoadAction(TEXT("HandConfirmToy")))
+    {
+        Enhanced->BindAction(HandConfirm, ETriggerEvent::Started, this, &AWorkshopPawn::ClickInEmulator);
+    }
+    Input->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &AWorkshopPawn::ClickEmulatorMouse);
+    Input->BindTouch(IE_Pressed, this, &AWorkshopPawn::ClickEmulatorTouch);
+    Input->BindKey(EKeys::Gamepad_FaceButton_Bottom, IE_Pressed, this, &AWorkshopPawn::ClickInEmulator);
+#endif
+}
+
+void AWorkshopPawn::PressPrimaryInput()
+{
+    if (bUsingXR && bEmulatorGaze)
+    {
+        ClickInEmulator();
+    }
+    else
+    {
+        PressAction();
+    }
+}
+
+void AWorkshopPawn::ReleasePrimaryInput()
+{
+    if (!bUsingXR || !bEmulatorGaze)
+    {
+        ReleaseAction();
+    }
+}
+
+void AWorkshopPawn::PressAction()
+{
+    bActionHeld = true;
+    if (bUsingXR && HeldToy == 0)
+    {
+        if (UChildlikeToyScene* Toys = ToysFor(this))
+        {
+            Toys->CatchYoYoSpool();
+        }
+    }
+}
+
+void AWorkshopPawn::GrabOrReleaseToy()
+{
+    UChildlikeToyScene* Toys = ToysFor(this);
+    if (!bUsingXR || !Toys)
+    {
+        return;
+    }
+    if (HeldToy != INDEX_NONE)
+    {
+        ReleaseHeldToy(*Toys, Grips[1].Source != EGripSource::None);
+    }
+    else if (FocusedToy != INDEX_NONE)
+    {
+        GrabToy(*Toys, FocusedToy);
+    }
+}
+
+void AWorkshopPawn::ConfirmOrGrab()
+{
+    if (bEmulatorGaze)
+    {
+        ClickInEmulator();
+        return;
+    }
+    UChildlikeToyScene* Toys = ToysFor(this);
+    if (!bUsingXR || !Toys)
+    {
+        return;
+    }
+    if (ConfirmPlayCard(*Toys))
+    {
+        return;
+    }
+    if (BuilderPanel == EBuilderPanel::Showcase && !bShowcaseRooms && !bShowcaseCameraMenu
+        && Toys->GetShowcaseStage() == EShowcaseStage::Ready)
+    {
+        ActivateBuilderAction(*Toys, EPlayAction::ShowcaseLaunch, INDEX_NONE);
+        return;
+    }
+    if (BuilderPanel != EBuilderPanel::Closed)
+    {
+        return;
+    }
+    if (ChainStage != EChainStage::Closed)
+    {
+        UseChainGrip(*Toys, true, true, false);
+    }
+    else
+    {
+        GrabOrReleaseToy();
+    }
+}
+
+void AWorkshopPawn::ClickInEmulator()
+{
+    if (bEmulatorGaze && bUsingXR)
+    {
+        if (UChildlikeToyScene* Toys = ToysFor(this))
+        {
+            UpdatePlayCard(*Toys, 0.0f);
+            ConfirmPlayCard(*Toys);
+        }
+    }
+}
+
+void AWorkshopPawn::ClickEmulatorMouse()
+{
+    if (bEmulatorGaze)
+    {
+        if (const APlayerController* Player = Cast<APlayerController>(GetController()))
+        {
+            float X, Y;
+            if (Player->GetMousePosition(X, Y))
+            {
+                LastViewportPointer = EmulatorPointer = FVector2D(X, Y);
+                bViewportPointerSeen = true;
+            }
+        }
+        ClickInEmulator();
+    }
+}
+
+void AWorkshopPawn::ClickEmulatorTouch(ETouchIndex::Type Finger, FVector Location)
+{
+    if (bEmulatorGaze && Finger == ETouchIndex::Touch1)
+    {
+        EmulatorPointer = FVector2D(Location);
+        bViewportPointerSeen = true;
+        ClickInEmulator();
+    }
+}
+
+void AWorkshopPawn::GrabToy(UChildlikeToyScene& Toys, int32 Toy, bool bUsingHand)
+{
+    if (HeldToy != INDEX_NONE || Toy == INDEX_NONE || Grips[1].Source == EGripSource::None)
+    {
+        return;
+    }
+    SelectedToy = HeldToy = Toy;
+    bHeldByHand = bUsingHand;
+    if (Toy == 3)
+    {
+        CubeFace = Trials.Phase == FWorkshopTrials::EPhase::Playing ? FWorkshopTrials::CubeSecondFace : 4;
+    }
+    Toys.Grab(Toy, Toy == 0 ? YoYoGrip() : Grips[1].Pose);
+    PlayFeedback(EFeedback::Touch, Toys.GetToyCenter(Toy));
+    UE_LOG(LogTemp, Display, TEXT("CHILDLIKE PICKUP %s"), ToyName(Toy));
+}
+
+void AWorkshopPawn::UpdateHandPickup(UChildlikeToyScene& Toys)
+{
+    if (bJourneySummary)
+    {
+        return;
+    }
+    if (bEmulatorGaze)
+    {
+        const bool bPinching = Hands[1].bPinching || Hands[0].bPinching;
+        if (bPinching && !bRightHandWasPinching && !bViewportPointerSeen)
+        {
+            ClickInEmulator();
+        }
+        bRightHandWasPinching = bPinching;
+        return;
+    }
+    if (!Hands[1].bTracked)
+    {
+        bRightHandWasPinching = false;
+        return;
+    }
+    const bool bPinching = Hands[1].bPinching;
+    if (BuilderPanel != EBuilderPanel::Closed)
+    {
+        if (bPinching && !bRightHandWasPinching)
+        {
+            ConfirmPlayCard(Toys);
+        }
+        bRightHandWasPinching = bPinching;
+        return;
+    }
+    if (ChainStage != EChainStage::Closed)
+    {
+        const bool bPress = bPinching && !bRightHandWasPinching;
+        if (!UseChainGrip(Toys, bPress, !bPinching && bRightHandWasPinching, true) && bPress)
+        {
+            ConfirmPlayCard(Toys);
+        }
+        bRightHandWasPinching = bPinching;
+        return;
+    }
+    if (bPinching && !bRightHandWasPinching)
+    {
+        const int32 Touched = FindTouchedToy(Toys);
+        if (HeldToy == INDEX_NONE && Touched != INDEX_NONE)
+        {
+            GrabToy(Toys, Touched, true);
+        }
+        else if (HeldToy == 0 && bHeldByHand && Toys.CatchYoYoSpool())
+        {
+            // The closing hand also serves as the catch at the end of a return.
+        }
+        else if (!ConfirmPlayCard(Toys) && HeldToy == INDEX_NONE && FocusedToy != INDEX_NONE)
+        {
+            GrabToy(Toys, FocusedToy, true);
+        }
+    }
+    else if (!bPinching && bRightHandWasPinching && bHeldByHand)
+    {
+        if (HeldToy == 0)
+        {
+            const FGripMotion& Right = Grips[1];
+            if (Right.bContinuous && (Right.LinearVelocity.Z < -55.0 || Right.AngularVelocity.SizeSquared() > FMath::Square(12.0)))
+            {
+                Toys.ReleaseYoYoSpool(Right.LinearVelocity, Right.AngularVelocity);
+            }
+        }
+        else
+        {
+            ReleaseHeldToy(Toys, Grips[1].bContinuous);
+        }
+    }
+    bRightHandWasPinching = bPinching;
+}
+
+int32 AWorkshopPawn::FindTouchedToy(const UChildlikeToyScene& Toys) const
+{
+    int32 Result = INDEX_NONE;
+    double Closest = 1.0;
+    constexpr double TouchRadii[] = {6.5, 7.0, 10.0, 6.0};
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(TouchRadii); ++Index)
+    {
+        if (Trials.Phase == FWorkshopTrials::EPhase::Playing && Index != Trials.GetToy())
+        {
+            continue;
+        }
+        const double Distance = FVector::DistSquared(Hands[1].Pinch, Toys.GetToyCenter(Index)) / FMath::Square(TouchRadii[Index]);
+        if (Distance < Closest)
+        {
+            Result = Index;
+            Closest = Distance;
+        }
+    }
+    return Result;
+}
+
+void AWorkshopPawn::ReleaseHeldToy(UChildlikeToyScene& Toys, bool bUseMomentum)
+{
+    if (HeldToy == INDEX_NONE)
+    {
+        return;
+    }
+    const FGripMotion& Grip = Grips[1];
+    FVector Angular = Grip.AngularVelocity;
+    if (HeldToy == 1)
+    {
+        Angular += Toys.GetTopAxis() * TopFingerSpin;
+    }
+    Toys.LetGo(HeldToy, Grip.Pose, bUseMomentum ? Grip.LinearVelocity : FVector::ZeroVector,
+        bUseMomentum ? Angular.GetClampedToMaxSize(155.0) : FVector::ZeroVector);
+#if PLATFORM_ANDROID
+    StopEmulatorToyMotion();
+#endif
+    UE_LOG(LogTemp, Display, TEXT("CHILDLIKE RELEASE %s"), ToyNames[HeldToy]);
+    HeldToy = INDEX_NONE;
+    bHeldByHand = false;
+    bActionHeld = bDraggingCube = bSweepingCube = bTopFingerGrip = bHoldingYoYoSpool = false;
+    TopFingerRoll = TopFingerSpin = 0.0;
+}
+
+void AWorkshopPawn::ReleaseAction()
+{
+    if (!bActionHeld)
+    {
+        return;
+    }
+    bActionHeld = false;
+    UChildlikeToyScene* Toys = ToysFor(this);
+    if (!Toys)
+    {
+        return;
+    }
+    if (bUsingXR)
+    {
+        if (HeldToy == 0 && Grips[1].Source != EGripSource::None)
+        {
+            Toys->ReleaseYoYoSpool(Grips[1].LinearVelocity, Grips[1].AngularVelocity);
+        }
+        else if (HeldToy == 1)
+        {
+            ReleaseHeldToy(*Toys, Grips[1].Source != EGripSource::None);
+        }
+        return;
+    }
+
+    switch (SelectedToy)
+    {
+    case 0:
+        if (!bDesktopYoYo)
+        {
+            DesktopYoYoGrip = FTransform(FQuat::Identity, FVector(74, -31, 140));
+            Toys->Grab(0, DesktopYoYoGrip);
+            bDesktopYoYo = true;
+        }
+        if (Toys->IsYoYoSleeping())
+        {
+            DesktopTugRemaining = 0.14f;
+        }
+        else
+        {
+            Toys->ReleaseYoYoSpool(FVector(8, 10, -245));
+        }
+        break;
+    case 1:
+        {
+            const FVector Center = Toys->GetToyCenter(1);
+            const FTransform Grip(FQuat::Identity, FVector(Center.X, Center.Y, 89.5));
+            Toys->Grab(1, Grip);
+            Toys->LetGo(1, Grip, FVector::ZeroVector, FVector(0, 0, 70));
+            break;
+        }
+    case 2:
+        {
+            const FVector Center = Toys->GetCarLocation();
+            Toys->PushCar(Center - FVector(22, 2, 0), Center - FVector(5, 2, 0), FVector(180, 0, 0));
+            break;
+        }
+    case 3: Toys->TurnCube(CubeFace, 1); break;
+    default: break;
+    }
+}
+
+void AWorkshopPawn::SecondaryAction()
+{
+    if (bUsingXR)
+    {
+        return;
+    }
+    if (UChildlikeToyScene* Toys = ToysFor(this); Toys && SelectedToy == 3)
+    {
+        Toys->TurnCube(CubeFace, -1);
+    }
+}
+
+void AWorkshopPawn::ResetToy()
+{
+    if (UChildlikeToyScene* Toys = ToysFor(this))
+    {
+        if (bShowcaseCameraMenu)
+        {
+            bShowcaseCameraMenu = false;
+            return;
+        }
+        if (IsFollowingShowcase())
+        {
+            SetShowcaseCamera(*Toys, EShowcaseCamera::Fixed);
+            return;
+        }
+        if (bShowcaseRooms)
+        {
+            bShowcaseRooms = false;
+            return;
+        }
+        if (BuilderPanel == EBuilderPanel::Rooms)
+        {
+            BuilderPanel = BuildPreviousPanel;
+            return;
+        }
+        if (BuilderPanel == EBuilderPanel::ShowcasePicker)
+        {
+            ActivateBuilderAction(*Toys, EPlayAction::BuilderExit, INDEX_NONE);
+            return;
+        }
+        if (BuilderPanel == EBuilderPanel::TestResults)
+        {
+            ActivateBuilderAction(*Toys, EPlayAction::BuilderTest, INDEX_NONE);
+            return;
+        }
+        if (BuilderPanel != EBuilderPanel::Closed)
+        {
+            const EPlayAction Action = BuilderPanel == EBuilderPanel::Showcase ? EPlayAction::ShowcaseReset
+                : BuilderPanel == EBuilderPanel::Testing ? EPlayAction::BuilderReset : EPlayAction::BuilderUndo;
+            ActivateBuilderAction(*Toys, Action, INDEX_NONE);
+            return;
+        }
+        if (ChainStage != EChainStage::Closed)
+        {
+            ResetChain(*Toys);
+            return;
+        }
+        if (Trials.Phase == FWorkshopTrials::EPhase::Playing
+            || (Trials.Phase == FWorkshopTrials::EPhase::Cleared && !bJourneyActive))
+        {
+            MoveTrial(*Toys, true);
+            return;
+        }
+        if (bJourneySummary || Trials.Phase == FWorkshopTrials::EPhase::Cleared || Trials.Phase == FWorkshopTrials::EPhase::Results)
+        {
+            return;
+        }
+        ReleaseHeldToy(*Toys, false);
+        Toys->Reset(SelectedToy);
+        bEmulatorTableCar = false;
+#if PLATFORM_ANDROID
+        StopEmulatorToyMotion();
+#endif
+        bActionHeld = false;
+        if (SelectedToy == 0)
+        {
+            bDesktopYoYo = false;
+            DesktopTugRemaining = 0;
+        }
+    }
+}
+
+void AWorkshopPawn::Scramble()
+{
+    if (UChildlikeToyScene* Toys = ToysFor(this); !bUsingXR && Toys && SelectedToy == 3)
+    {
+        Toys->ScrambleCube();
+    }
+}
+
+void AWorkshopPawn::NextCubeFace()
+{
+    if (!bUsingXR)
+    {
+        CubeFace = (CubeFace + 1) % 6;
+    }
+}
+
+void AWorkshopPawn::PinchLeft() { bLeftPinching = true; }
+void AWorkshopPawn::ReleaseLeftPinch() { bLeftPinching = false; }
+
+void AWorkshopHUD::BeginPlay()
+{
+    Super::BeginPlay();
+    ChineseFont = LoadObject<UFont>(nullptr, TEXT("/Game/Fonts/WorkshopChinese.WorkshopChinese"));
+}
+
+void AWorkshopHUD::DrawHUD()
+{
+    Super::DrawHUD();
+    const APlayerController* Controller = GetOwningPlayerController();
+    const AWorkshopPawn* Pawn = Controller ? Cast<AWorkshopPawn>(Controller->GetPawn()) : nullptr;
+    const UChildlikeToyScene* Toys = ToysFor(this);
+    if (!Pawn || !Toys || Pawn->IsUsingXR())
+    {
+        return;
+    }
+
+    const int32 Selected = Pawn->GetSelectedToy();
+    const float Scale = FMath::Clamp(Canvas->SizeX / 1400.0f, 0.68f, 1.26f);
+    const float Left = 26.0f * Scale;
+    const float Top = 20.0f * Scale;
+    const FLinearColor Cream(FColor(255, 230, 189));
+    const FLinearColor Muted(FColor(198, 206, 184));
+    const FLinearColor Copper(FColor(231, 171, 110));
+    const FLinearColor Dark(0.015f, 0.026f, 0.029f, 0.88f);
+    UFont* Font = ChineseFont ? ChineseFont.Get() : GEngine->GetMediumFont();
+    const float TextScale = ChineseFont ? Scale * 0.34f : Scale;
+    const float Tabs[] = {116, 173, 126, 126};
+    float TabX = Left;
+    for (int32 Index = 0; Index < 4; ++Index)
+    {
+        const float Width = Tabs[Index] * Scale;
+        DrawRect(Index == Selected ? FLinearColor(0.14f, 0.095f, 0.055f, 0.96f) : Dark, TabX, Top, Width - 2, 34 * Scale);
+        if (Index == Selected)
+        {
+            DrawRect(Copper, TabX, Top + 32 * Scale, Width - 2, 2 * Scale);
+        }
+        DrawText(FString::Printf(TEXT("%d   %s"), Index + 1, Toys->ToyDisplayName(Index)),
+            Index == Selected ? Cream : Muted, TabX + 10 * Scale, Top + 7 * Scale, Font, TextScale);
+        TabX += Width;
+    }
+
+    FString Metrics;
+    const TCHAR* Controls[] = {
+        TEXT("空格  甩出或收球    R  重摆"),
+        TEXT("空格  捻柄旋转    R  重摆"),
+        TEXT("空格  推车    R  重摆"),
+        TEXT("Tab  换面    空格或 Q  转动    F  打乱    R  重摆")
+    };
+    switch (Selected)
+    {
+    case 0: Metrics = FString::Printf(TEXT("绳长 %.0f 厘米"), Toys->GetYoYoExtension()); break;
+    case 1: Metrics = FString::Printf(TEXT("%.0f 转每分钟"), Toys->GetTopRPM()); break;
+    case 2: Metrics = FString::Printf(TEXT("%.2f 米每秒"), Toys->GetCarSpeed() / 100.0f); break;
+    case 3:
+        Metrics = FString::Printf(TEXT("%s   %d 步%s"), Toys->FaceDisplayName(Pawn->GetCubeFace()),
+            Toys->GetCubeMoves(), Toys->IsCubeSolved() ? TEXT("   已复原") : TEXT(""));
+        break;
+    default: break;
+    }
+
+    const float Bottom = Canvas->SizeY - 66 * Scale;
+    DrawRect(Dark, Left, Bottom, 550 * Scale, 46 * Scale);
+    DrawText(Controls[Selected], Cream, Left + 10 * Scale, Bottom + 5 * Scale, Font, TextScale);
+    DrawText(Metrics, Copper, Left + 10 * Scale, Bottom + 25 * Scale, Font, TextScale * 0.86f);
+}
+
+AWorkshopGameMode::AWorkshopGameMode()
+{
+    DefaultPawnClass = AWorkshopPawn::StaticClass();
+    HUDClass = AWorkshopHUD::StaticClass();
+    Toys = CreateDefaultSubobject<UChildlikeToyScene>(TEXT("Toys"));
+    PrimaryActorTick.bCanEverTick = true;
+    PrimaryActorTick.TickGroup = TG_PostPhysics;
+}
+
+void AWorkshopGameMode::BeginPlay()
+{
+    Super::BeginPlay();
+    // The workshop meshes belong to the game mode, which starts hidden.
+    SetActorHiddenInGame(false);
+    bool bShowPicoRoom = false;
+#if PLATFORM_ANDROID
+    constexpr auto AlphaBlend = EOpenXREnvironmentBlendMode::AlphaBlend;
+    if (UOpenXRBlueprintFunctionLibrary::GetSupportedEnvironmentBlendModes().Contains(AlphaBlend))
+    {
+        UOpenXRBlueprintFunctionLibrary::SetEnvironmentBlendMode(AlphaBlend);
+        bShowPicoRoom = UOpenXRBlueprintFunctionLibrary::GetEnvironmentBlendMode() == AlphaBlend;
+    }
+    UE_LOG(LogTemp, Display, TEXT("CHILDLIKE BACKGROUND: %s"),
+        bShowPicoRoom ? TEXT("PICO passthrough") : TEXT("Opaque"));
+#endif
+    Toys->Build(false, bShowPicoRoom);
+#if !UE_BUILD_SHIPPING
+    bRunSmoke = FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmoke"));
+#endif
+    UE_LOG(LogTemp, Display, TEXT("CHILDLIKE WORKSHOP READY"));
+}
+
+void AWorkshopGameMode::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    if (!bRunSmoke)
+    {
+        return;
+    }
+
+    auto Require = [this](bool Condition, const TCHAR* Failure)
+    {
+        if (!Condition)
+        {
+            bRunSmoke = false;
+            UE_LOG(LogTemp, Error, TEXT("CHILDLIKE SMOKE FAILED: %s"), Failure);
+            FPlatformMisc::RequestExitWithStatus(false, 1);
+        }
+        return Condition;
+    };
+    auto Advance = [this]()
+    {
+        ++SmokePhase;
+        SmokeTime = 0;
+    };
+    auto PinchCube = [this, &Require](float Angle)
+    {
+        const FTransform Cube = Toys->GetCubePose();
+        if (!Require(Toys->BeginCubeDrag(Cube.TransformPosition({4, 0, 7.17})), TEXT("a fingertip can pinch a face edge")))
+        {
+            return false;
+        }
+        Toys->MoveCubeDrag(Cube.TransformPosition({4 * FMath::Cos(Angle), 4 * FMath::Sin(Angle), 7.17}));
+        Toys->ReleaseCubeDrag(true);
+        return true;
+    };
+
+    const FTransform TopGrip(FQuat::Identity, FVector(138, -17, 88.6));
+    SmokeTime += DeltaSeconds;
+    switch (SmokePhase)
+    {
+    case -1:
+        {
+            const APlayerController* Controller = GetWorld()->GetFirstPlayerController();
+            if (!Require(Controller && Controller->GetPawn<AWorkshopPawn>(), TEXT("game spawned the workshop pawn")))
+            {
+                return;
+            }
+            SmokeGrip = FTransform(FQuat::Identity, FVector(70, -36, 145));
+            Toys->Grab(0, SmokeGrip);
+            Toys->Grab(1, TopGrip);
+            Toys->LetGo(1, TopGrip, FVector::ZeroVector, FVector::ZeroVector);
+            SmokeCarStart = Toys->GetCarLocation();
+            Advance();
+            break;
+        }
+    case 0:
+        if (SmokeTime > 0.3f)
+        {
+            const FTransform Cube = Toys->GetCubePose();
+            if (!Require(Toys->IsYoYoInHand(), TEXT("a held string does not launch a spool by itself"))
+                || !Require(Toys->GetTopRPM() < 10, TEXT("a stationary release does not spin the top"))
+                || !Require(FVector::Dist2D(Toys->GetCarLocation(), SmokeCarStart) < 2.5, TEXT("the car stays still without contact"))
+                || !Require(!Toys->BeginCubeDrag(Cube.TransformPosition({16, 0, 7})), TEXT("pinching in free space cannot turn the cube")))
+            {
+                return;
+            }
+            Toys->ReleaseYoYoSpool(FVector(12, 13, -282), FVector(0, 55, 0));
+            Toys->Grab(1, TopGrip);
+            Toys->LetGo(1, TopGrip, FVector(2, 0, -5), FVector(0, 0, 70));
+            const FVector Center = Toys->GetCarLocation();
+            const FVector Roof = Center + FVector(-1, 0, 6.1);
+            if (!Require(Toys->PushCar(Roof, Roof + FVector(0.13, 0.05, 0), FVector(8, 3, 0), 0.016f),
+                    TEXT("a finger riding the roof can push at low speed"))
+                || !Require(Toys->PushCar(Center - FVector(24, 3, 0), Center - FVector(5, 3, 0),
+                    FVector(205, 0, 0)), TEXT("a sweep touching the toy car transfers momentum")) || !PinchCube(0.25f))
+            {
+                return;
+            }
+            Advance();
+        }
+        break;
+    case 1:
+        if (SmokeTime > 0.26f)
+        {
+            const double Travel = FVector::Dist2D(Toys->GetCarLocation(), SmokeCarStart);
+            UE_LOG(LogTemp, Display, TEXT("CHILDLIKE PHYSICS TOP %.0f RPM CAR %.1f cm/s TRAVEL %.1f cm WHEEL %.0f RPM"),
+                Toys->GetTopRPM(), Toys->GetCarSpeed(), Travel, Toys->GetCarWheelRPM());
+            if (!Require(Toys->GetTopRPM() > 260, TEXT("the top carries measured wrist angular momentum"))
+                || !Require(Travel > 3.5, TEXT("the pushed car rolls"))
+                || !Require(Toys->GetCarWheelRPM() > 16, TEXT("contact spins a passive wheel on its axle"))
+                || !Require(Toys->GetCubeMoves() == 0 && Toys->IsCubeSolved(), TEXT("short drags settle back to the detent"))
+                || !PinchCube(1.24f))
+            {
+                return;
+            }
+            const FTransform EdgeGrip(FQuat::Identity, FVector(170, 9, 81.3));
+            Toys->Grab(2, EdgeGrip);
+            Toys->LetGo(2, EdgeGrip, FVector(70, 0, 0), FVector::ZeroVector);
+            Advance();
+        }
+        break;
+    case 2:
+        if (Toys->IsYoYoSleeping() && SmokeTime > 0.45f)
+        {
+            if (!Require(Toys->GetYoYoExtension() >= 79 && Toys->GetYoYoExtension() <= 80.01,
+                    TEXT("the taut string limits the axle distance"))
+                || !Require(Toys->GetCubeMoves() == 1 && !Toys->IsCubeSolved(),
+                    TEXT("a long finger drag turns a physical layer through one detent")))
+            {
+                return;
+            }
+            Advance();
+        }
+        else if (SmokeTime > 3.5f)
+        {
+            Require(false, TEXT("the released yo-yo unwinds and sleeps"));
+        }
+        break;
+    case 3:
+        {
+            const FVector Tug(0, 0, 165);
+            if (SmokeTime < 0.165f)
+            {
+                SmokeGrip.AddToTranslation(Tug * DeltaSeconds);
+                Toys->MoveGrip(0, SmokeGrip, Tug);
+            }
+            else
+            {
+                Toys->MoveGrip(0, SmokeGrip, FVector::ZeroVector);
+                Advance();
+            }
+            break;
+        }
+    case 4:
+        if (Toys->IsYoYoInHand() && SmokeTime > 0.25f)
+        {
+            UE_LOG(LogTemp, Display, TEXT("CHILDLIKE PHYSICS YOYO REWOUND CAR Z %.1f"), Toys->GetCarLocation().Z);
+            if (!Require(Toys->GetCarLocation().Z < 74,
+                    TEXT("a car rolling off the table falls under gravity")))
+            {
+                return;
+            }
+            const FTransform Cube = Toys->GetCubePose();
+            const FVector Start = Cube.TransformPosition({5, 0, 7.17});
+            const FVector End = Cube.TransformPosition({4.28, -2.58, 7.17});
+            if (!Require(!Toys->BeginCubeDrag(Start, FVector::DownVector), TEXT("a tap toward the face does not turn it"))
+                || !Require(Toys->BeginCubeDrag(Start, End - Start), TEXT("a tangential index swipe engages the top layer")))
+            {
+                return;
+            }
+            Toys->MoveCubeDrag(End, 0.04f);
+            Toys->ReleaseCubeDrag(true);
+            SmokeGrip = FTransform(FQuat::Identity, FVector(67, -35, 145));
+            Toys->Grab(0, SmokeGrip);
+            Toys->ReleaseYoYoSpool(FVector(0, 0, -282), FVector(0, 55, 0));
+            Advance();
+        }
+        else if (SmokeTime > 3.5f)
+        {
+            UE_LOG(LogTemp, Display, TEXT("CHILDLIKE PHYSICS YOYO PAID OUT %.1f cm"), Toys->GetYoYoExtension());
+            Require(false, TEXT("the tug briefly slackens the cord and the axle rewinds"));
+        }
+        break;
+    case 5:
+        if (Toys->IsYoYoSleeping() && SmokeTime > 0.25f)
+        {
+            if (!Require(Toys->GetCubeMoves() == 2 && Toys->IsCubeSolved(),
+                    TEXT("a quick reverse index flick settles through one detent")))
+            {
+                return;
+            }
+            SmokeYoYoStart = Toys->GetToyCenter(0);
+            Advance();
+        }
+        else if (SmokeTime > 3.5f)
+        {
+            Require(false, TEXT("the second throw reaches the end of the string"));
+        }
+        break;
+    case 6:
+        {
+            const double Step = FMath::Min(152.0 * DeltaSeconds, SmokeGrip.GetLocation().Z - 74.0);
+            SmokeGrip.AddToTranslation(FVector(0, 0, -Step));
+            Toys->MoveGrip(0, SmokeGrip, FVector(0, 0, -Step / FMath::Max(DeltaSeconds, 0.001f)));
+            const FVector Spool = Toys->GetToyCenter(0);
+            const double Travel = FVector::Dist2D(SmokeYoYoStart, Spool);
+            if (Spool.Z < 5.5 && Travel > 8.0)
+            {
+                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE PHYSICS YOYO ROLLED %.1f cm"), Travel);
+                Toys->SetUpChain(0);
+                Toys->SetBridgeDown(0);
+                Advance();
+            }
+            else if (SmokeTime > 2.5f)
+            {
+                Require(false, TEXT("a lowered sleeping yo-yo rolls through rim friction"));
+            }
+            break;
+        }
+    case 7:
+    case 8:
+    case 9:
+        {
+            const int32 Connected = Toys->GetChainProgress();
+            if (Connected == 0 && SmokeTime >= SmokeNextPush)
+            {
+                const FVector Center = Toys->GetCarLocation();
+                const FVector Forward = Toys->GetCarPose().GetRotation().GetForwardVector();
+                Toys->PushCar(Center - Forward * 21, Center - Forward * 7, Forward * 156);
+                SmokeNextPush = SmokeTime + 0.45f;
+            }
+            const bool bBell = Toys->DidBellRing();
+            if ((SmokePhase == 7 && SmokeTime >= 2.1f) || (SmokePhase != 7 && bBell && Connected == Toys->ChainTileCount))
+            {
+                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE PHYSICS CHAIN PHASE %d TILES %d BELL %d"), SmokePhase, Connected, bBell);
+                if (SmokePhase == 7 && !Require(Connected > 0 && Connected < Toys->ChainTileCount && !bBell,
+                    TEXT("a misplaced bridge leaves a real gap in the chain")))
+                {
+                    Toys->LogChainState();
+                    return;
+                }
+                if (SmokePhase == 9)
+                {
+                    Toys->HideChain();
+                    Toys->Reset(2);
+                    Advance();
+                }
+                else
+                {
+                    Toys->SetUpChain(SmokePhase == 7 ? 0 : 1);
+                    Toys->SetBridgeDown(SmokePhase == 7 ? 1 : 0);
+                    SmokeNextPush = 0;
+                    Advance();
+                }
+            }
+            else if (SmokeTime > 4.0f)
+            {
+                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE PHYSICS CHAIN TILES %d BELL %d CAR %s"),
+                    Connected, bBell, *Toys->GetCarLocation().ToCompactString());
+                Toys->LogChainState();
+                Require(false, TEXT("the last tile must physically strike the bell after the car starts the chain"));
+            }
+            break;
+        }
+    case 10:
+        {
+            Toys->ShowBuildRooms(true);
+            auto Place = [this](EWorkshopPiece Piece, FVector RayStart, double Slope = 0.0)
+            {
+                FHitResult Hit;
+                return Toys->TraceBuildRoom(RayStart, FVector::DownVector, Hit)
+                    && Toys->AddBuildPiece(Piece, Toys->MakeBuildPose(Piece, Hit, 0.0, Slope), 1);
+            };
+            if (!Require(Place(EWorkshopPiece::Stool, FVector(280, -38, 105)), TEXT("stool can stand in the tool room"))
+                || !Require(Place(EWorkshopPiece::Domino, FVector(280, -38, 105)) && Toys->GetBuiltPose(1).GetLocation().Z > 31,
+                    TEXT("the stool seat holds a domino"))
+                || !Require(Place(EWorkshopPiece::Board, FVector(333, 42, 105), 18.0), TEXT("wood board can form a ramp"))
+                || !Require(Place(EWorkshopPiece::Marble, FVector(307.5, 42, 105)), TEXT("a sphere fits the tilted wood surface")))
+            {
+                return;
+            }
+            SmokeMarbleStart = Toys->GetBuiltPose(3).GetLocation();
+            if (!Require(Toys->BuildDominoLine(FVector(207, -88, 0), FVector(280, -88, 0), 0) == 0
+                        && Toys->CountBuiltPieces() == 4, TEXT("a wall blocks a line and leaves existing pieces untouched")))
+            {
+                return;
+            }
+            const int32 AcrossDoor = Toys->BuildDominoLine(FVector(178, 94, 0), FVector(295, 94, 0), 0);
+            if (!Require(AcrossDoor >= 28, TEXT("a single domino line can pass through the open doorway")))
+            {
+                return;
+            }
+            SmokeLastBuildTile = Toys->CountBuiltPieces() - 1;
+            Toys->SetBuildPhysics(true);
+            Toys->StartBuildRun(3);
+            Toys->StartBuildRun(4);
+            Advance();
+            break;
+        }
+    case 11:
+        {
+            const FTransform Last = Toys->GetBuiltPose(SmokeLastBuildTile);
+            const FVector Marble = Toys->GetBuiltPose(3).GetLocation();
+            const double Travel = FVector::Dist2D(Marble, SmokeMarbleStart);
+            const double TileVertical = Last.GetRotation().GetUpVector().Z;
+            if (Last.GetLocation().X > Toys->BuilderDoorX && TileVertical < 0.80 && Travel > 31.0)
+            {
+                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE PHYSICS BUILD CHAIN CROSSED DOOR %.2f; MARBLE ROLLED %.1f CM"),
+                    TileVertical, Travel);
+                Toys->OpenShowcase(EShowcaseLayout::Waves);
+                for (int32 Room = 0; Room < Toys->GetShowcaseRoomCount(); ++Room)
+                {
+                    const FBox Bounds = Toys->GetRoomViewBounds(Room);
+                    const FVector2D Station = Toys->GetShowcaseView(Room);
+                    const FVector Position(Station.X, Station.Y, 160.0);
+                    FHitResult Hit;
+                    if (!Require(Bounds.ExpandBy(-30.0).IsInside(Position)
+                            && Bounds.ExpandBy(-24.0).IsInside(Toys->GetShowcaseOverviewPose(Room).GetLocation())
+                            && GetWorld()->LineTraceSingleByChannel(Hit, Position, FVector(Position.X, Position.Y, Bounds.Max.Z + 15), ECC_Visibility),
+                        TEXT("fixed and overview views have wall clearance and a solid ceiling")))
+                    {
+                        return;
+                    }
+                }
+                FHitResult DoorHit;
+                if (!Require(!GetWorld()->LineTraceSingleByChannel(DoorHit, FVector(197, 140, 150), FVector(259, 140, 150), ECC_Visibility),
+                    TEXT("the entry doorway remains open")))
+                {
+                    return;
+                }
+                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE HOUSE VIEW CLEARANCE AND ROOFS PASSED"));
+                FHitResult Starter;
+                if (Require(GetWorld()->LineTraceSingleByChannel(Starter, FVector(87.2, 140, 47), FVector(87.2, 140, 39), ECC_Visibility)
+                        && Starter.GetComponent() && Toys->LaunchShowcase() && Starter.GetComponent()->IsSimulatingPhysics(),
+                    TEXT("the showcase begins by releasing the marble")))
+                {
+                    Starter.GetComponent()->SetSimulatePhysics(false);
+                    Advance();
+                }
+            }
+            else if (SmokeTime > 5.3f)
+            {
+                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE PHYSICS BUILD FINAL UP %.2f MARBLE %.1f CM"), TileVertical, Travel);
+                Require(false, TEXT("the physics run crosses the doorway and the marble rolls down the board"));
+            }
+            break;
+        }
+    case 12:
+    case 13:
+        if (SmokePhase == 12 && !bSmokeResumedShowcase && Toys->GetShowcaseStage() == EShowcaseStage::Stalled)
+        {
+            if (!Require(Toys->GetShowcaseFallenCount() == 0 && Toys->ContinueShowcase(),
+                    TEXT("a stopped starter can be recovered by pushing the first domino")))
+            {
+                return;
+            }
+            bSmokeResumedShowcase = true;
+            break;
+        }
+        if (SmokePhase == 13 && Toys->GetShowcaseArmedRoom() != INDEX_NONE)
+        {
+            Toys->ReleaseShowcaseRelay(Toys->GetShowcaseArmedRoom());
+        }
+        if (Toys->GetShowcaseStage() == EShowcaseStage::Rung)
+        {
+            if (!Require(Toys->GetShowcaseTileCount() == 10000 && Toys->GetShowcaseFallenCount() == 10000,
+                TEXT("all 10000 tiles stand, topple, and strike the bells")))
+            {
+                return;
+            }
+            if (SmokePhase == 12)
+            {
+                Toys->CloseShowcase();
+                Toys->OpenShowcase(EShowcaseLayout::Stars);
+                Toys->ToggleShowcaseRelays();
+                if (Require(Toys->LaunchShowcase(), TEXT("the star layout starts with the pendulum")))
+                {
+                    Advance();
+                }
+                break;
+            }
+            Toys->CloseShowcase();
+            Toys->ShowBuildRooms(true);
+            if (Require(Toys->CountBuiltPieces() == SmokeLastBuildTile + 1
+                    && Toys->GetBuiltPieceType(3) == EWorkshopPiece::Marble
+                    && Toys->GetBuiltPose(SmokeLastBuildTile).GetRotation().GetUpVector().Z > 0.99,
+                    TEXT("the existing build survives a template preview")))
+            {
+                Advance();
+            }
+        }
+        else if (SmokeTime > 240.0f || Toys->GetShowcaseStage() == EShowcaseStage::Stalled)
+        {
+            Require(false, TEXT("the showcase marble drives the entire cascade into a physical bell strike"));
+        }
+        break;
+    case 14:
+        {
+            while (Toys->UndoBuild())
+            {
+            }
+            Toys->ShowBuildRooms(true, true);
+            for (int32 Room = 2; Room < 6; ++Room)
+            {
+                const FVector2D ViewPoint = Toys->GetHouseView(Room);
+                for (int32 Row = 0; Row < 20; ++Row)
+                {
+                    const double Y = ViewPoint.Y - 152.0 + Row * 16.0;
+                    const FVector Start(ViewPoint.X + 16, Y, 0);
+                    if (!Require(Toys->BuildDominoLine(Start, Start + FVector(471.2, 0, 0), Row % 6) == 125,
+                        TEXT("the four free-build rooms have space for 2500 tiles each")))
+                    {
+                        return;
+                    }
+                }
+            }
+            if (Require(Toys->CountBuildDominoes() == 10000
+                    && !Toys->AddBuildPiece(EWorkshopPiece::Domino, FTransform(FVector(-80, 76, 5.37)), 0)
+                    && Toys->AddBuildPiece(EWorkshopPiece::Board, FTransform(FVector(0, 135, 2.0)), 0),
+                    TEXT("all 10000 dominoes fit and wood remains independently available")))
+            {
+                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE BUILDER CAPACITY %d DOMINOES PLUS PROPS"), Toys->CountBuildDominoes());
+                bRunSmoke = false;
+                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE SMOKE PASSED"));
+                FPlatformMisc::RequestExitWithStatus(false, 0);
+            }
+            break;
+        }
+    default:
+        break;
+    }
+}

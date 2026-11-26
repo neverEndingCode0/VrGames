@@ -1,0 +1,26 @@
+{
+  "FileVersion": 3,
+  "EngineAssociation": "5.8",
+  "Category": "Games",
+  "Description": "A room of physical childhood toys for desktop and PICO OpenXR.",
+  "Modules": [
+    {
+      "Name": "ChildlikeFun",
+      "Type": "Runtime",
+      "LoadingPhase": "Default"
+    }
+  ],
+  "Plugins": [
+    { "Name": "XRBase", "Enabled": true },
+    { "Name": "ProceduralMeshComponent", "Enabled": true },
+    { "Name": "PythonScriptPlugin", "Enabled": true, "TargetAllowList": ["Editor"] },
+    { "Name": "ModelContextProtocol", "Enabled": true, "TargetAllowList": ["Editor"] },
+    { "Name": "EditorToolset", "Enabled": true, "TargetAllowList": ["Editor"] },
+    { "Name": "AutomationTestToolset", "Enabled": true, "TargetAllowList": ["Editor"] },
+    { "Name": "SlateInspectorToolset", "Enabled": true, "TargetAllowList": ["Editor"] },
+    { "Name": "OpenXR", "Enabled": true, "PlatformAllowList": ["Android", "Win64", "Linux", "Mac"] },
+    { "Name": "OpenXRHandTracking", "Enabled": true, "PlatformAllowList": ["Android"] },
+    { "Name": "PICOController", "Enabled": true, "PlatformAllowList": ["Android"] },
+    { "Name": "PICOOpenXR", "Enabled": true, "PlatformAllowList": ["Android", "Mac"] }
+  ]
+}

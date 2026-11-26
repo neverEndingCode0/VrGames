@@ -1,0 +1,485 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "ToyScene.generated.h"
+
+class UProceduralMeshComponent;
+class UBoxComponent;
+class UPhysicsConstraintComponent;
+class UPrimitiveComponent;
+class USceneComponent;
+class UStaticMesh;
+class UTextureCube;
+class UStaticMeshComponent;
+class UInstancedStaticMeshComponent;
+class UMaterialInterface;
+class UMaterialInstanceDynamic;
+
+enum class EWorkshopPiece : uint8 { Domino, Board, Marble, Stool, Bench, Cabinet, None };
+enum class EShowcaseStage : uint8 { Closed, Ready, Rolling, Tumbling, AcrossDoor, Rung, Stalled };
+enum class EShowcaseLayout : uint8 { Waves, Stars, Echo };
+
+UCLASS()
+class UChildlikeToyScene : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UChildlikeToyScene();
+    void Build(bool bPreview = false, bool bPicoLighting = false);
+    virtual void TickComponent(float Dt, ELevelTick TickType, FActorComponentTickFunction* ThisTick) override;
+
+    static const TCHAR* FaceName(int32 Face);
+    static const TCHAR* FaceDisplayName(int32 Face);
+    static const TCHAR* ToyDisplayName(int32 Toy);
+    static FVector TabletopPlacement(int32 Index);
+    FVector GetToyCenter(int32 Index) const;
+
+    void Grab(int32 Index, const FTransform& Grip, bool bKeepPose = false);
+    void MoveGrip(int32 Index, const FTransform& Grip, FVector Velocity, double FingerRoll = 0.0);
+    void LetGo(int32 Index, const FTransform& Grip, FVector Velocity, FVector AngularVelocity);
+    void ReleaseYoYoSpool(FVector Velocity, FVector AngularVelocity = FVector::ZeroVector);
+    bool CatchYoYoSpool();
+    bool IsYoYoInHand() const;
+    bool IsYoYoSleeping() const;
+    bool PushCar(FVector From, FVector To, FVector HandVelocity, float Dt = 0.0f);
+    FTransform GetCubePose() const;
+    bool BeginCubeDrag(FVector Finger, FVector Sweep = FVector::ZeroVector);
+    bool MoveCubeDrag(FVector Finger, float Dt = 0.0f);
+    void ReleaseCubeDrag(bool bCommit);
+
+    void Reset(int32 Index);
+    void ReturnToTable(int32 Index);
+    FTransform GetRestGrip(int32 Index, const FQuat& HandRotation) const;
+    void TurnCube(int32 Face, int32 Direction);
+    void ScrambleCube();
+
+    float GetYoYoExtension() const;
+    bool CanTugYoYo() const;
+    FVector GetTopAxis() const;
+    float GetTopRPM() const;
+    bool IsTopSpinningOnTable() const;
+    float GetCarSpeed() const;
+    FVector GetCarLocation() const;
+    FTransform GetCarPose() const;
+    FTransform GetGripForCarPose(const FTransform& Pose) const;
+    FTransform GetCarTablePlacement(bool bBeginning) const;
+    bool IsCarOnTable() const;
+    bool CanPushCarOnTable(double CoastDistance = 25.0) const;
+    float GetCarWheelRPM() const;
+    void StageCarForTrial(bool bReverse = false, double StartOffset = 24.0);
+    void ShowCarGates(int32 Passed);
+    static FVector GetCarGateLocation(int32 Index);
+    static double GetCarGateHalfWidth(int32 Index);
+    static constexpr int32 ChainTileCount = 22;
+    static constexpr int32 ChainSlotCount = 3;
+    void SetUpChain(int32 Layout);
+    void HideChain();
+    FTransform GetBridgeSlot(int32 Slot) const;
+    FVector GetBridgeLocation() const;
+    void HighlightBridgeSlot(int32 Slot);
+    void GrabBridge(const FTransform& Grip);
+    void MoveBridge(const FTransform& Grip);
+    FTransform GetGripForBridgeSlot(int32 Slot) const;
+    void SetBridgeDown(int32 Slot);
+    int32 GetChainProgress() const;
+    bool DidBellRing() const { return bBellRang; }
+    FVector GetBellLocation() const;
+    void LogChainState() const;
+    void ShowBuildRooms(bool bShow, bool bWholeHouse = false);
+    bool TraceBuildRoom(FVector From, FVector Direction, FHitResult& Hit) const;
+    FTransform MakeBuildPose(EWorkshopPiece Piece, const FHitResult& Hit, double Yaw, double Slope) const;
+    bool FitsBuildRoom(EWorkshopPiece Piece, const FTransform& Pose) const;
+    void PreviewBuildPiece(EWorkshopPiece Piece, const FTransform* Pose, const FVector* LineStart = nullptr);
+    bool AddBuildPiece(EWorkshopPiece Piece, const FTransform& Pose, int32 Color);
+    int32 BuildDominoLine(FVector First, FVector Last, int32 Color);
+    bool UndoBuild();
+    void SetBuildPhysics(bool bEnabled);
+    int32 FindBuildTestPiece(const UPrimitiveComponent* Component) const;
+    EWorkshopPiece GetBuiltPieceType(int32 Index) const;
+    FTransform GetBuiltPose(int32 Index) const;
+    bool StartBuildRun(int32 Index);
+    bool HasBuildStarter() const;
+    int32 ReadBuildRun(bool& bMoving) const;
+    bool LoadBuildLayout(int32& Room);
+    bool SaveBuildLayout(int32 Room);
+    int32 CountBuiltPieces() const { return BuildObjects.Num(); }
+    int32 CountBuildDominoes() const;
+    static constexpr double BuilderDoorX = 232.0;
+    void OpenShowcase(EShowcaseLayout Layout = EShowcaseLayout::Echo);
+    void CloseShowcase();
+    bool LaunchShowcase();
+    void ResetShowcase();
+    bool ContinueShowcase();
+    bool GetShowcaseStall(int32& Room, int32& Tile) const;
+    void UpdateShowcase(float Dt);
+    EShowcaseStage GetShowcaseStage() const { return ShowcaseStage; }
+    FVector GetShowcaseBellLocation() const;
+    FVector GetShowcaseButtonLocation() const;
+    int32 GetShowcaseFallenCount() const { return ShowcaseFallen; }
+    float GetShowcaseSeconds() const { return ShowcaseTime; }
+    int32 GetShowcaseTileCount() const { return ShowcaseTiles.Num(); }
+    EShowcaseLayout GetShowcaseLayout() const { return ShowcaseLayout; }
+    static const TCHAR* GetShowcaseName(EShowcaseLayout Layout);
+    int32 GetShowcaseRoomCount() const;
+    const TCHAR* GetShowcaseRoomName(int32 Room) const;
+    FVector2D GetShowcaseView(int32 Room) const;
+    int32 GetShowcaseFocusRoom(bool bPreferLatest = false) const;
+    int32 GetShowcaseArmedRoom() const;
+    bool UsesManualRelays() const { return bManualRelays; }
+    void ToggleShowcaseRelays();
+    bool ReleaseShowcaseRelay(int32 Room);
+    FTransform GetShowcaseFollowPose(int32 Room, int32& Direction) const;
+    FTransform GetShowcaseOverviewPose(int32 Room) const;
+    FBox GetRoomViewBounds(int32 Room) const;
+    static constexpr int32 HouseDominoCount = 10000;
+    static constexpr int32 MaxBuildDominoes = 10000;
+    static constexpr int32 HouseViewCount = 7;
+    static const TCHAR* GetHouseRoomName(int32 Room);
+    static FVector2D GetHouseView(int32 Room);
+    bool IsCubeSolved() const;
+    bool IsCubeTurning() const { return ActiveTurn.X != INDEX_NONE || DragFace != INDEX_NONE || !CubeQueue.IsEmpty(); }
+    int32 GetCubeMoves() const { return CubeMoves; }
+
+private:
+    static constexpr double LegacyRoomCeilingHeight = 270.0;
+    UMaterialInterface* Surface(FColor Tint, float Roughness, float Metallic = 0.0f, bool Wood = false);
+    UMaterialInstanceDynamic* Finish(UMaterialInterface* Base, FColor Tint, float Roughness, float Metallic = 0.0f);
+    UStaticMeshComponent* Shape(UStaticMesh* Mesh, USceneComponent* Parent, FVector Location, FVector Size,
+                                UMaterialInterface* Material, FRotator Rotation = FRotator::ZeroRotator);
+    UStaticMeshComponent* Box(USceneComponent* Parent, FVector Location, FVector Size,
+                              UMaterialInterface* Material, bool Solid = false);
+    UStaticMeshComponent* Cylinder(USceneComponent* Parent, FVector Location, float Radius, float Height,
+                                   UMaterialInterface* Material, FRotator Rotation = FRotator::ZeroRotator);
+    UProceduralMeshComponent* Lathe(USceneComponent* Parent, FVector Location, TConstArrayView<FVector2D> Profile,
+                                     UMaterialInterface* Material, bool Simulated = false);
+    USceneComponent* Pivot(FVector Location, USceneComponent* Parent);
+    UBoxComponent* CollisionBox(FVector Location, FVector Extent, bool bStatic = false);
+    void SetContactMaterial(UPrimitiveComponent* Body, float Friction, float Restitution);
+    void BuildTable();
+    void BuildTabletop(UMaterialInterface* Wood);
+    void BuildLighting(bool bPicoLighting);
+    void BuildYoYo();
+    void BuildTop();
+    void BuildCar();
+    void BuildCarGates();
+    void BuildChain();
+    void BuildRooms();
+    void SetBuildRoomVisibility(bool bShow, bool bWholeHouse = false);
+    void SetHouseVisible(bool bShow);
+    void BuildHouseArchitecture();
+    static bool IsInBuildHouse(FVector Point);
+    UBoxComponent* MakeBuildDomino(FVector Location);
+    UInstancedStaticMeshComponent* MakeDominoMeshGroup(USceneComponent* Parent, int32 Color);
+    void SyncBuiltDominoes();
+    struct FShowcaseTrack;
+    enum class EShowcaseTrigger : uint8 { Ball, Pendulum, Slider };
+    void BuildEchoShowcase();
+    void BuildHouseShowcase();
+    void AddShowcaseTrack(TConstArrayView<FTransform> Poses, TConstArrayView<uint8> Colors, int32 Room,
+                          EShowcaseTrigger Trigger, int32 RelayTile = INDEX_NONE);
+    void BuildShowcaseTileMeshes();
+    void BuildShowcaseStarter(FShowcaseTrack& Track, bool bLongRamp);
+    void BuildShowcaseBell(FShowcaseTrack& Track);
+    void MakeShowcasePlaque(FVector Center, FVector2D Size, FRotator Facing, const TCHAR* Caption,
+                            USceneComponent* Parent = nullptr, UMaterialInterface* Enamel = nullptr,
+                            UMaterialInterface* Gold = nullptr);
+    void StartShowcaseTrack(FShowcaseTrack& Track);
+    void ActivateShowcaseTiles(FShowcaseTrack& Track);
+    void ReleaseShowcaseTile(int32 Index);
+    void RestoreShowcaseTiles();
+    void SyncShowcaseTiles(const FShowcaseTrack& Track);
+    static FVector BuildHalfExtent(EWorkshopPiece Piece);
+    UPhysicsConstraintComponent* MakeTileHinge();
+    void AttachTileHinge(UPhysicsConstraintComponent& Hinge, UPrimitiveComponent& Tile, const FTransform& Pose,
+                         double HalfHeight);
+    void SpawnBuildPiece(EWorkshopPiece Piece, const FTransform& Pose, int32 Color);
+    void PinChainTile(int32 Index, const FTransform& Pose);
+    void BuildCube();
+    void UpdateYoYo(float Dt);
+    void StepYoYo(double Dt, FVector Anchor);
+    void DrawYoYo();
+    void SetCarWheelsSimulated(bool bSimulated, FVector Velocity = FVector::ZeroVector,
+                              FVector AngularVelocity = FVector::ZeroVector);
+    UPrimitiveComponent* GetRigidBody(int32 Index) const;
+    void UpdateCube(float Dt);
+    void PoseCubeTurn(int32 Face, float Angle, bool bCommit);
+    FTransform GetHomePose(int32 Index) const;
+
+    UFUNCTION()
+    void OnChainTileHit(UPrimitiveComponent* Tile, AActor* OtherActor, UPrimitiveComponent* Other,
+                        FVector NormalImpulse, const FHitResult& Hit);
+
+    UFUNCTION()
+    void OnShowcaseBellHit(UPrimitiveComponent* Bell, AActor* OtherActor, UPrimitiveComponent* Other,
+                          FVector NormalImpulse, const FHitResult& Hit);
+
+    static constexpr double TableX = 132.0;
+    static constexpr double TableDepth = 78.0;
+    static constexpr double TableWidth = 142.0;
+    static constexpr double TableHeight = 77.0;
+    static constexpr double CarLaneX = TableX - TableDepth * 0.5 + 11.0;
+
+    struct FCubie
+    {
+        USceneComponent* Pivot = nullptr;
+        FIntVector Cell = FIntVector::ZeroValue;
+        FIntVector Home = FIntVector::ZeroValue;
+        FQuat Orientation = FQuat::Identity;
+    };
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> SceneRoot;
+
+    UPROPERTY()
+    TObjectPtr<UStaticMesh> CubeMesh;
+
+    UPROPERTY()
+    TObjectPtr<UStaticMesh> CylinderMesh;
+
+    UPROPERTY()
+    TObjectPtr<UTextureCube> SkyCubemap;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> Paint;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> WoodGrain;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> WorkshopWood;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> YoYo;
+
+    UPROPERTY()
+    TObjectPtr<UProceduralMeshComponent> YoYoLoop;
+
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> Cord[3];
+
+    UPROPERTY()
+    TObjectPtr<UProceduralMeshComponent> Top;
+
+    UPROPERTY()
+    TObjectPtr<UBoxComponent> CarBody;
+
+    UPROPERTY()
+    TObjectPtr<UBoxComponent> CarRoof;
+
+    UPROPERTY()
+    TObjectPtr<UBoxComponent> CubeBody;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> CubeFrame;
+
+    UPROPERTY()
+    TObjectPtr<UProceduralMeshComponent> Wheels[4];
+
+    UPROPERTY()
+    TObjectPtr<UPhysicsConstraintComponent> Axles[4];
+
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> CarGateStripes[2];
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> UpcomingGateMaterial;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> PassedGateMaterial;
+
+    UPROPERTY()
+    TObjectPtr<UBoxComponent> ChainTiles[22];
+
+    UPROPERTY()
+    TObjectPtr<UPhysicsConstraintComponent> ChainHinges[22];
+
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> ChainPins[22];
+
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> ChainFaces[22];
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> ChainColors[6];
+
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> BridgeMarkers[3];
+
+    UPROPERTY()
+    TObjectPtr<UBoxComponent> ChainBell;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> BridgeMarkerMaterial;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> BridgeHighlightMaterial;
+
+    FTransform TilePoses[ChainTileCount];
+    FTransform SlotPoses[ChainSlotCount];
+    FTransform BridgeToGrip;
+    int32 BridgeTile = 3;
+    uint32 ChainContacts = 0;
+    bool bBellRang = false;
+
+    struct FBuiltObject
+    {
+        UPrimitiveComponent* Body;
+        UPhysicsConstraintComponent* Hinge;
+        FTransform Rest;
+        EWorkshopPiece Piece;
+        bool bStarted = false;
+        int32 Instance = INDEX_NONE;
+        uint8 Color = 0;
+        FTransform DrawnPose;
+    };
+    TArray<FBuiltObject> BuildObjects;
+    TArray<int32> BuildGroups;
+    TArray<FBuiltObject> ParkedBuildObjects;
+    TArray<int32> ParkedBuildGroups;
+    bool bBuildPhysicsEnabled = false;
+    bool bBuildWholeHouse = false;
+    bool bBuildLayoutLoaded = false;
+    bool bBuildLayoutReadable = true;
+    int32 LastBuildRoom = 0;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> BuildHouseRoot;
+
+    UPROPERTY()
+    TArray<TObjectPtr<UStaticMeshComponent>> BuildHouseSolids;
+    EShowcaseStage ShowcaseStage = EShowcaseStage::Closed;
+    EShowcaseLayout ShowcaseLayout = EShowcaseLayout::Echo;
+    float ShowcaseTime = 0.0f;
+    int32 ShowcaseDoorTile = INDEX_NONE;
+    int32 ShowcaseFallen = 0;
+    int32 ShowcaseLastBell = INDEX_NONE;
+    bool bManualRelays = false;
+
+    struct FShowcaseTile
+    {
+        FTransform Rest;
+        FTransform DrawnPose;
+        int32 Instance = INDEX_NONE;
+        uint8 Color;
+        UBoxComponent* Body = nullptr;
+        UPhysicsConstraintComponent* Hinge = nullptr;
+    };
+    TArray<FShowcaseTile> ShowcaseTiles;
+
+    struct FShowcaseTrack
+    {
+        int32 First = 0;
+        int32 Count = 0;
+        int32 Room = 0;
+        int32 RelayTile = INDEX_NONE;
+        int32 Starter = INDEX_NONE;
+        int32 Fallen = 0;
+        int32 ActiveBegin = 0;
+        int32 ActiveEnd = 0;
+        float LastProgress = 0.0f;
+        float BellTime = 0.0f;
+        EShowcaseTrigger Trigger = EShowcaseTrigger::Ball;
+        UBoxComponent* Bell = nullptr;
+        USceneComponent* Dome = nullptr;
+        UPhysicsConstraintComponent* Pendulum = nullptr;
+        USceneComponent* RelayArm = nullptr;
+        UInstancedStaticMeshComponent* TileMeshes[6] = {};
+        FVector Anchor = FVector::ZeroVector;
+        bool bArmed = false;
+        bool bRunning = false;
+        bool bRung = false;
+        bool bStalled = false;
+    };
+    TArray<FShowcaseTrack> ShowcaseTracks;
+
+    struct FShowcaseBody
+    {
+        UBoxComponent* Body;
+        UPhysicsConstraintComponent* Hinge;
+    };
+    TArray<FShowcaseBody> IdleShowcaseBodies;
+
+    UPROPERTY()
+    TObjectPtr<UInstancedStaticMeshComponent> BuildTileMeshes[6];
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> ShowcaseRoot;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> ShowcaseEnamel;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> ShowcaseGold;
+
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> ShowcaseButton;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> BuildLacquer[6];
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> BuildInlay;
+
+    UPROPERTY()
+    TArray<TObjectPtr<UStaticMeshComponent>> BuildRoomShell;
+
+    UPROPERTY()
+    TArray<TObjectPtr<UStaticMeshComponent>> BuildRoomSolids;
+
+    int32 BuildRoomCabinetStart = 0;
+
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> BuildGhost;
+
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> BuildLineGhost;
+
+    UPROPERTY()
+    TObjectPtr<UStaticMesh> BuildSphereMesh;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> BuildGhostMaterial;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> BuildGlassMaterial;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> BuildWood;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> BuildMetal;
+
+    FTransform WheelMounts[4];
+
+    TArray<FCubie> Cubies;
+    TArray<FIntPoint> CubeQueue;
+    FIntPoint ActiveTurn = FIntPoint(-1, 0);
+    float TurnElapsed = 0.0f;
+    float TurnFromAngle = 0.0f;
+    int32 DragFace = INDEX_NONE;
+    float DragAngle = 0.0f;
+    float DragAngularSpeed = 0.0f;
+    FVector PreviousCubeRadial = FVector::ZeroVector;
+    FTransform CubeHome;
+    int32 CubeMoves = 0;
+    FTransform BodyToGrip;
+
+    enum class EYoYoState : uint8 { Parked, InHand, Unwinding, Sleeping, Rewinding, Detached };
+    EYoYoState YoYoState = EYoYoState::Parked;
+    double PaidOutCord = 0.0;
+    double YoYoSpin = 0.0;
+    double YoYoRoll = 0.0;
+    double TugWindow = 0.0;
+    bool bLoggedYoYoRoll = false;
+    FVector YoYoPosition = FVector::ZeroVector;
+    FVector YoYoVelocity = FVector::ZeroVector;
+    FVector YoYoAxle = FVector::RightVector;
+    FVector YoYoAnchor = FVector::ZeroVector;
+    FVector PreviousYoYoAnchor = FVector::ZeroVector;
+    FVector YoYoAnchorVelocity = FVector::ZeroVector;
+    FQuat YoYoWrist = FQuat::Identity;
+    FTransform TopRest;
+    FVector CarStart = FVector::ZeroVector;
+};
