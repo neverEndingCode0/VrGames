@@ -18,7 +18,15 @@ class UMaterialInstanceDynamic;
 
 enum class EWorkshopPiece : uint8 { Domino, Board, Marble, Stool, Bench, Cabinet, None };
 enum class EShowcaseStage : uint8 { Closed, Ready, Rolling, Tumbling, AcrossDoor, Rung, Stalled };
-enum class EShowcaseLayout : uint8 { Waves, Stars, Echo };
+enum class EShowcaseLayout : uint8 { Waves, Stars, Echo, Festival };
+
+struct FShowcaseFollowTarget
+{
+    FVector Focus = FVector::ZeroVector;
+    FVector Direction = FVector::ForwardVector;
+    int32 Room = 0;
+    int32 Track = INDEX_NONE;
+};
 
 UCLASS()
 class UChildlikeToyScene : public UActorComponent
@@ -43,6 +51,14 @@ public:
     bool CatchYoYoSpool();
     bool IsYoYoInHand() const;
     bool IsYoYoSleeping() const;
+    static constexpr int32 YoYoTricksPerPage = 6;
+    static constexpr int32 YoYoTrickPages = 4;
+    static const TCHAR* YoYoTrickName(int32 Index);
+    static const TCHAR* YoYoTrickCategory(int32 Page);
+    bool CanStartYoYoTrick(int32 Index) const;
+    bool StartYoYoTrick(int32 Index);
+    bool IsYoYoTrickPlaying() const { return !YoYoCues.IsEmpty(); }
+    FTransform GetYoYoTrickGrip() const { return FTransform(YoYoWrist, YoYoAnchor); }
     bool PushCar(FVector From, FVector To, FVector HandVelocity, float Dt = 0.0f);
     FTransform GetCubePose() const;
     bool BeginCubeDrag(FVector Finger, FVector Sweep = FVector::ZeroVector);
@@ -53,7 +69,9 @@ public:
     void ReturnToTable(int32 Index);
     FTransform GetRestGrip(int32 Index, const FQuat& HandRotation) const;
     void TurnCube(int32 Face, int32 Direction);
-    void ScrambleCube();
+    void ScrambleCube(int32 TurnCount = 14);
+    void UndoCubeTurn();
+    bool CanUndoCubeTurn() const { return !IsCubeTurning() && !CubeHistory.IsEmpty(); }
 
     float GetYoYoExtension() const;
     bool CanTugYoYo() const;
@@ -68,6 +86,20 @@ public:
     bool IsCarOnTable() const;
     bool CanPushCarOnTable(double CoastDistance = 25.0) const;
     float GetCarWheelRPM() const;
+    void OpenRace();
+    void CloseRace();
+    void ResetRace();
+    void DriveRace(float Dt, double Throttle, double Steering, bool bBrake, bool bAssist);
+    void PlaceRaceRemote(const FTransform& Pose, double Throttle, double Steering);
+    bool IsRaceOpen() const { return bRaceOpen; }
+    bool IsRaceFinished() const { return RaceLaps == RaceLapGoal; }
+    int32 GetRaceLaps() const { return RaceLaps; }
+    double GetRaceSeconds() const { return RaceSeconds; }
+    double GetRaceLastLapSeconds() const { return RaceLastLapSeconds; }
+    bool DidRaceUseAssist() const { return bRaceUsedAssist; }
+    static constexpr int32 RaceLapGoal = 3;
+    static FVector GetRaceView();
+    static FVector GetRaceCenter();
     void StageCarForTrial(bool bReverse = false, double StartOffset = 24.0);
     void ShowCarGates(int32 Passed);
     static FVector GetCarGateLocation(int32 Index);
@@ -125,16 +157,19 @@ public:
     int32 GetShowcaseRoomCount() const;
     const TCHAR* GetShowcaseRoomName(int32 Room) const;
     FVector2D GetShowcaseView(int32 Room) const;
-    int32 GetShowcaseFocusRoom(bool bPreferLatest = false) const;
+    int32 GetShowcaseFocusRoom() const;
     int32 GetShowcaseArmedRoom() const;
     bool UsesManualRelays() const { return bManualRelays; }
     void ToggleShowcaseRelays();
     bool ReleaseShowcaseRelay(int32 Room);
-    FTransform GetShowcaseFollowPose(int32 Room, int32& Direction) const;
+    FShowcaseFollowTarget GetShowcaseFollowTarget(int32 PreviousTrack) const;
+    FVector GetShowcaseFollowEye(const FShowcaseFollowTarget& Target, const FVector& PreviousEye) const;
     FTransform GetShowcaseOverviewPose(int32 Room) const;
     FBox GetRoomViewBounds(int32 Room) const;
+    FBox GetShowcaseTravelBounds(int32 Room) const;
     static constexpr int32 HouseDominoCount = 10000;
-    static constexpr int32 MaxBuildDominoes = 10000;
+    static constexpr int32 FestivalDominoCount = 16000;
+    static constexpr int32 MaxBuildDominoes = 16000;
     static constexpr int32 HouseViewCount = 7;
     static const TCHAR* GetHouseRoomName(int32 Room);
     static FVector2D GetHouseView(int32 Room);
@@ -158,11 +193,14 @@ private:
     UBoxComponent* CollisionBox(FVector Location, FVector Extent, bool bStatic = false);
     void SetContactMaterial(UPrimitiveComponent* Body, float Friction, float Restitution);
     void BuildTable();
+    void BuildWorkshopBackdrop();
     void BuildTabletop(UMaterialInterface* Wood);
     void BuildLighting(bool bPicoLighting);
     void BuildYoYo();
     void BuildTop();
     void BuildCar();
+    void BuildRaceCourse();
+    void SetRaceVisible(bool bVisible);
     void BuildCarGates();
     void BuildChain();
     void BuildRooms();
@@ -174,11 +212,12 @@ private:
     UInstancedStaticMeshComponent* MakeDominoMeshGroup(USceneComponent* Parent, int32 Color);
     void SyncBuiltDominoes();
     struct FShowcaseTrack;
+    int32 FindShowcaseCameraTrack(int32 PreferredTrack, bool bPreferLatest) const;
     enum class EShowcaseTrigger : uint8 { Ball, Pendulum, Slider };
     void BuildEchoShowcase();
     void BuildHouseShowcase();
     void AddShowcaseTrack(TConstArrayView<FTransform> Poses, TConstArrayView<uint8> Colors, int32 Room,
-                          EShowcaseTrigger Trigger, int32 RelayTile = INDEX_NONE);
+                          EShowcaseTrigger Trigger, int32 RelayTile = INDEX_NONE, int32 RelaySource = 0);
     void BuildShowcaseTileMeshes();
     void BuildShowcaseStarter(FShowcaseTrack& Track, bool bLongRamp);
     void BuildShowcaseBell(FShowcaseTrack& Track);
@@ -200,11 +239,17 @@ private:
     void UpdateYoYo(float Dt);
     void StepYoYo(double Dt, FVector Anchor);
     void DrawYoYo();
+    void ReleaseYoYoAtGrip(FVector Velocity, FVector AngularVelocity);
+    void AdvanceYoYoTrick(float Dt);
+    void UpdateYoYoTrail(float Dt);
+    void ClearYoYoTrail();
     void SetCarWheelsSimulated(bool bSimulated, FVector Velocity = FVector::ZeroVector,
                               FVector AngularVelocity = FVector::ZeroVector);
     UPrimitiveComponent* GetRigidBody(int32 Index) const;
     void UpdateCube(float Dt);
     void PoseCubeTurn(int32 Face, float Angle, bool bCommit);
+    void DrawCubeTurnLight(int32 Face, float Angle, float Pulse);
+    void ResetCubePuzzle();
     FTransform GetHomePose(int32 Index) const;
 
     UFUNCTION()
@@ -231,6 +276,9 @@ private:
 
     UPROPERTY()
     TObjectPtr<USceneComponent> SceneRoot;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> WorkshopBackdrop;
 
     UPROPERTY()
     TObjectPtr<UStaticMesh> CubeMesh;
@@ -338,6 +386,8 @@ private:
     TArray<int32> BuildGroups;
     TArray<FBuiltObject> ParkedBuildObjects;
     TArray<int32> ParkedBuildGroups;
+    int32 BuildDominoCount = 0;
+    int32 ParkedBuildDominoCount = 0;
     bool bBuildPhysicsEnabled = false;
     bool bBuildWholeHouse = false;
     bool bBuildLayoutLoaded = false;
@@ -374,6 +424,7 @@ private:
         int32 Count = 0;
         int32 Room = 0;
         int32 RelayTile = INDEX_NONE;
+        int32 RelaySource = 0;
         int32 Starter = INDEX_NONE;
         int32 Fallen = 0;
         int32 ActiveBegin = 0;
@@ -453,19 +504,85 @@ private:
 
     FTransform WheelMounts[4];
 
+    UPROPERTY()
+    TObjectPtr<USceneComponent> RaceRoot;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> RaceRemote;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> RaceSteeringDial;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> RaceThrottleLever;
+
+    UPROPERTY()
+    TArray<TObjectPtr<UStaticMeshComponent>> RaceSolids;
+
+    TArray<FVector> RaceCenterline;
+    bool bRaceOpen = false;
+    bool bRaceRestoresPassthrough = false;
+    bool bRaceClockRunning = false;
+    bool bRaceUsedAssist = false;
+    int32 RaceLaps = 0;
+    int32 RaceGate = 1;
+    double RaceSeconds = 0.0;
+    double RaceLapStartedAt = 0.0;
+    double RaceLastLapSeconds = 0.0;
+
     TArray<FCubie> Cubies;
     TArray<FIntPoint> CubeQueue;
+    TArray<FIntPoint> CubeHistory;
     FIntPoint ActiveTurn = FIntPoint(-1, 0);
     float TurnElapsed = 0.0f;
     float TurnFromAngle = 0.0f;
+    float TurnDuration = 0.16f;
+    bool bSettlingCubeTurn = false;
     int32 DragFace = INDEX_NONE;
     float DragAngle = 0.0f;
+    float DragTargetAngle = 0.0f;
     float DragAngularSpeed = 0.0f;
     FVector PreviousCubeRadial = FVector::ZeroVector;
     FTransform CubeHome;
     int32 CubeMoves = 0;
+    int32 CubeScrambleTurns = 0;
+    bool bUndoingCubeTurn = false;
     FTransform BodyToGrip;
 
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> CubeTurnRim[4];
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInstanceDynamic> CubeTurnLight;
+
+    int32 CubePulseFace = INDEX_NONE;
+    float CubePulseTime = 0.0f;
+
+    struct FYoYoCue
+    {
+        FTransform Grip;
+        float Duration;
+        bool bThrow = false;
+        bool bReturnToPlayer = false;
+        bool bWaitForCatch = false;
+    };
+    TArray<FYoYoCue, TInlineAllocator<9>> YoYoCues;
+    FTransform YoYoCueStart;
+    FTransform LatestYoYoGrip;
+    float YoYoCueElapsed = 0.0f;
+
+    struct FYoYoTracePoint
+    {
+        FVector Position;
+        float Age;
+    };
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> YoYoTrail[12];
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInstanceDynamic> YoYoTrailMaterial;
+
+    TArray<FYoYoTracePoint, TInlineAllocator<13>> YoYoTrace;
     enum class EYoYoState : uint8 { Parked, InHand, Unwinding, Sleeping, Rewinding, Detached };
     EYoYoState YoYoState = EYoYoState::Parked;
     double PaidOutCord = 0.0;

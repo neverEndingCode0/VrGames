@@ -59,6 +59,7 @@ const TCHAR* UChildlikeToyScene::GetShowcaseName(EShowcaseLayout Layout)
     {
     case EShowcaseLayout::Waves: return TEXT("万牌潮汐");
     case EShowcaseLayout::Stars: return TEXT("星轨宅邸");
+    case EShowcaseLayout::Festival: return TEXT("万彩跃迁");
     default: return TEXT("回声工坊");
     }
 }
@@ -88,6 +89,7 @@ void UChildlikeToyScene::OpenShowcase(EShowcaseLayout Layout)
     ShowBuildRooms(false);
     Swap(BuildObjects, ParkedBuildObjects);
     Swap(BuildGroups, ParkedBuildGroups);
+    Swap(BuildDominoCount, ParkedBuildDominoCount);
 
     ShowcaseLayout = Layout;
     bManualRelays = false;
@@ -117,7 +119,8 @@ void UChildlikeToyScene::OpenShowcase(EShowcaseLayout Layout)
     ShowcaseRoot = Pivot(FVector::ZeroVector, SceneRoot);
     ShowcaseEnamel = Surface(FColor(32, 90, 86), 0.32f);
     ShowcaseGold = Surface(FColor(239, 181, 99), 0.26f, 0.45f);
-    ShowcaseTiles.Reserve(Layout == EShowcaseLayout::Echo ? EchoTiles : HouseDominoCount);
+    ShowcaseTiles.Reserve(Layout == EShowcaseLayout::Echo ? EchoTiles
+        : Layout == EShowcaseLayout::Festival ? FestivalDominoCount : HouseDominoCount);
     if (Layout == EShowcaseLayout::Echo)
     {
         BuildEchoShowcase();
@@ -172,7 +175,7 @@ void UChildlikeToyScene::BuildEchoShowcase()
 }
 
 void UChildlikeToyScene::AddShowcaseTrack(TConstArrayView<FTransform> Poses, TConstArrayView<uint8> Colors,
-    int32 Room, EShowcaseTrigger Trigger, int32 RelayTile)
+    int32 Room, EShowcaseTrigger Trigger, int32 RelayTile, int32 RelaySource)
 {
     FShowcaseTrack& Track = ShowcaseTracks.AddDefaulted_GetRef();
     Track.First = ShowcaseTiles.Num();
@@ -180,6 +183,7 @@ void UChildlikeToyScene::AddShowcaseTrack(TConstArrayView<FTransform> Poses, TCo
     Track.Room = Room;
     Track.Trigger = Trigger;
     Track.RelayTile = RelayTile;
+    Track.RelaySource = RelaySource;
     for (int32 Index = 0; Index < Poses.Num(); ++Index)
     {
         ShowcaseTiles.Add({Poses[Index], Poses[Index], INDEX_NONE, Colors[Index]});
@@ -482,6 +486,7 @@ void UChildlikeToyScene::CloseShowcase()
     ShowcaseGold = nullptr;
     Swap(BuildObjects, ParkedBuildObjects);
     Swap(BuildGroups, ParkedBuildGroups);
+    Swap(BuildDominoCount, ParkedBuildDominoCount);
 }
 
 void UChildlikeToyScene::ResetShowcase()
@@ -640,7 +645,8 @@ void UChildlikeToyScene::UpdateShowcase(float Dt)
     bool bStalled = false;
     for (FShowcaseTrack& Track : ShowcaseTracks)
     {
-        if (!Track.bRunning && !Track.bArmed && Track.RelayTile != INDEX_NONE && ShowcaseTracks[0].Fallen > Track.RelayTile)
+        if (!Track.bRunning && !Track.bArmed && Track.RelayTile != INDEX_NONE
+            && ShowcaseTracks[Track.RelaySource].Fallen > Track.RelayTile)
         {
             Track.bArmed = true;
             if (Track.RelayArm)

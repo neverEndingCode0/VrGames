@@ -23,6 +23,7 @@ class UTextRenderComponent;
 class UChildlikeToyScene;
 class UWorkshopJourneySave;
 struct FXRHandTrackingState;
+struct FInputActionValue;
 enum class EWorkshopPiece : uint8;
 
 UCLASS()
@@ -39,12 +40,16 @@ public:
     int32 GetSelectedToy() const { return SelectedToy; }
     int32 GetCubeFace() const { return CubeFace; }
     bool IsUsingXR() const { return bUsingXR; }
+    FString RaceTimeCaption(const UChildlikeToyScene& Toys) const;
 
 #if PLATFORM_ANDROID && !UE_BUILD_SHIPPING
     void SimulateInput(const TArray<FString>& Args);
 #endif
 
 private:
+#if WITH_EDITOR
+    friend class AWorkshopGameMode;
+#endif
     struct FHand
     {
         bool bTracked = false;
@@ -80,6 +85,8 @@ private:
     void InitializeInterface();
     void CreateGazeDot();
     void PlaceGazeDot(double Distance, bool bFocused);
+    void StartConfirmEffect();
+    void UpdateConfirmEffect();
     void SetXRMode(bool bEnabled);
     void ReadHands();
     void ReadHand(int32 Index, const FXRHandTrackingState& Data);
@@ -108,6 +115,7 @@ private:
     void ClickInEmulator();
     void ClickEmulatorMouse();
     void ClickEmulatorTouch(ETouchIndex::Type Finger, FVector Location);
+    void RecordScreenPointer(FVector2D Position);
     void UpdateInteractionAim();
     bool ConfirmPlayCard(UChildlikeToyScene& Toys);
     void GrabToy(UChildlikeToyScene& Toys, int32 Toy, bool bUsingHand = false);
@@ -135,9 +143,11 @@ private:
 
     enum class EPlayAction : uint8
     {
-        None, Pickup, PutBack, Play, Reverse, Walk, Push, Tap, TurnCar, CubeFace, ScrambleCube,
+        None, Pickup, PutBack, Play, Reverse, Walk, SwingYoYo, SlowTop, Push, Tap, TurnCar, CubeFace, ScrambleCube, PracticeCube, UndoCube,
+        YoYoTricks, YoYoTrickPage, PracticeYoYo, RewindYoYo, TogglePlaybackMenu,
         StartTrials, NextTrial, RetryTrial, LeaveTrials, StartChain, PlaceBridge, RefitBridge,
         RetryChain, NextChain, LeaveChain, ResumeJourney, RestartJourney, LeaveJourney,
+        StartRace, RaceGo, RaceBrake, RaceReverse, RaceSteer, RaceAssist, RaceReset, LeaveRace,
         StartBuilder, BuilderMaterials, BuilderFurniture, BuilderChoose,
         BuilderPlace, BuilderRotate, BuilderVariant, BuilderToggleLine, BuilderUndo, BuilderTest,
         BuilderStrike, BuilderRoom, BuilderVisit, BuilderReset, BuilderExit,
@@ -145,9 +155,12 @@ private:
         ShowcaseCameraMenu, ShowcaseSetCamera, ShowcaseRooms, ShowcaseVisit, ShowcaseRelayMode, ShowcaseRelease, ShowcaseContinue
     };
     enum class EShowcaseCamera : uint8 { Fixed, Close, Overview };
+    enum class EPlayCardLayout : uint8 { Standard, PlaybackPanel, PlaybackTab };
     enum class EFeedback : uint8 { Touch, Progress, Clear, Miss, Bell };
     struct FPlayCardContent;
     FPlayCardContent DescribePlayCard(const UChildlikeToyScene& Toys, bool bBusy) const;
+    EPlayCardLayout GetPlayCardLayout(const UChildlikeToyScene& Toys, double Now) const;
+    void CollapsePlaybackMenu();
     void ActivatePlayAction(UChildlikeToyScene& Toys, EPlayAction Action, int32 Toy);
     void LoadJourney();
     void SaveJourney();
@@ -162,6 +175,15 @@ private:
     void MoveToBuildView(FVector2D Location);
     void UpdateShowcaseFeedback(const UChildlikeToyScene& Toys);
     void SetShowcaseCamera(UChildlikeToyScene& Toys, EShowcaseCamera Mode);
+    void ApplyViewPitch();
+    void EnterRace(UChildlikeToyScene& Toys);
+    void ExitRace(UChildlikeToyScene& Toys);
+    void UpdateRace(UChildlikeToyScene& Toys, float Dt);
+    void ActivateRaceAction(UChildlikeToyScene& Toys, EPlayAction Action, int32 Payload);
+    void ToggleRaceShortcut();
+    void LeaveRaceShortcut();
+    void ReadRaceStick(const FInputActionValue& Value);
+    void ReadRaceThrottle(const FInputActionValue& Value);
     static const TCHAR* ShowcaseCameraName(EShowcaseCamera Mode);
     bool IsFollowingShowcase() const { return ShowcaseCamera != EShowcaseCamera::Fixed; }
     void UpdateShowcaseFollow(const UChildlikeToyScene& Toys, float Dt);
@@ -171,6 +193,9 @@ private:
 
     UPROPERTY()
     TObjectPtr<UCameraComponent> Camera;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> ViewRig;
 
     UPROPERTY()
     TObjectPtr<UPoseableMeshComponent> HandModels[2];
@@ -189,9 +214,6 @@ private:
 
     UPROPERTY()
     TObjectPtr<UStaticMeshComponent> ToyLabelPlate;
-
-    UPROPERTY()
-    TObjectPtr<UStaticMeshComponent> ToyLabelProgress;
 
     UPROPERTY()
     TObjectPtr<USceneComponent> PlayCard;
@@ -213,9 +235,6 @@ private:
 
     UPROPERTY()
     TObjectPtr<UStaticMeshComponent> CardButtons[8];
-
-    UPROPERTY()
-    TObjectPtr<UStaticMeshComponent> CardProgress;
 
     UPROPERTY()
     TObjectPtr<UMaterialInterface> IdleButtonMaterial;
@@ -241,18 +260,28 @@ private:
     UPROPERTY()
     TObjectPtr<UStaticMeshComponent> GazeDotOutline;
 
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> ConfirmSparks[8];
+
+    FVector ConfirmEffectOrigin = FVector::ZeroVector;
+    FQuat ConfirmEffectFacing = FQuat::Identity;
+    double ConfirmEffectStartedAt = -1.0;
+
     bool bSimulatingHands = false;
     bool bEmulatorGaze = false;
     bool bPointerAim = false;
-    bool bViewportPointerSeen = false;
-    FVector2D LastViewportPointer = FVector2D::ZeroVector;
+    bool bScreenPointerActive = false;
+    TOptional<FVector2D> LastViewportPointer;
     FVector2D EmulatorPointer = FVector2D::ZeroVector;
+    double ScreenPointerMovedAt = -1.0;
     FVector InteractionDirection = FVector::ForwardVector;
     bool bEmulatorTableCar = false;
     bool bPlayCardVisible = false;
     bool bOverCardControl = false;
     bool bRightHandWasPinching = false;
     bool bHeldByHand = false;
+    int32 YoYoPracticePage = INDEX_NONE;
+    int32 LastHeardCubeMove = 0;
     FWorkshopTrials Trials;
     UPROPERTY()
     TObjectPtr<UWorkshopJourneySave> Journey;
@@ -297,6 +326,8 @@ private:
     FString BuilderNotice;
     double BuilderNoticeUntil = 0.0;
     double PlayCardReadyAt = 0.0;
+    double PlaybackMenuUntil = 0.0;
+    EPlayCardLayout PlayCardLayout = EPlayCardLayout::Standard;
     double BuildRunStartedAt = -1.0;
     double BuildLastMovementAt = 0.0;
     double BuildNextSampleAt = 0.0;
@@ -308,8 +339,23 @@ private:
     bool bShowcaseRooms = false;
     int32 ShowcaseViewRoom = 0;
     int32 FollowRoom = INDEX_NONE;
-    int32 FollowDirection = INDEX_NONE;
-    FVector2D FollowAnchor = FVector2D::ZeroVector;
+    int32 FollowTrack = INDEX_NONE;
+    FVector FollowAnchor = FVector::ZeroVector;
+    double FollowYaw = 0.0;
+    double ViewPitch = 0.0;
+    double FollowHeadPitch = 0.0;
+    bool bControllingRace = false;
+    bool bRaceTriggerHeld = false;
+    bool bRaceAssist = false;
+    bool bRaceBraking = false;
+    bool bNewRaceRecord = false;
+    double RaceRemoteThrottle = 0.0;
+    double RaceRemoteSteer = 0.0;
+    double RaceSteerUntil = 0.0;
+    float RaceStick = 0.0f;
+    float RaceTrigger = 0.0f;
+    int32 HeardRaceLaps = 0;
+    FTransform RaceReturnView;
     FTransform FollowReturnView;
     FBox RoomViewBounds{ForceInit};
     bool bWallFade = false;
@@ -339,6 +385,7 @@ private:
     void ConfigureSimulatorInput();
     void BeginEmulatorHandMotion();
     void PlayHeldToyFromGaze(UChildlikeToyScene& Toys, int32 Direction);
+    void SwingSleepingYoYo(UChildlikeToyScene& Toys);
     void StopEmulatorToyMotion();
     void TakeEmulatorToy(UChildlikeToyScene& Toys, int32 Toy);
     void ReturnEmulatorToy(UChildlikeToyScene& Toys);
@@ -417,6 +464,8 @@ private:
 
     float SmokeTime = 0.0f;
     int32 SmokePhase = -1;
+    int32 SmokeYoYoTrick = 0;
+    float SmokeYoYoMaxCord = 0.0f;
     FVector SmokeCarStart = FVector::ZeroVector;
     FVector SmokeYoYoStart = FVector::ZeroVector;
     FVector SmokeMarbleStart = FVector::ZeroVector;
@@ -425,4 +474,15 @@ private:
     int32 SmokeLastBuildTile = INDEX_NONE;
     bool bRunSmoke = false;
     bool bSmokeResumedShowcase = false;
+    int32 SmokeFestivalResumes = 0;
+    bool bSmokeSawRaisedFollow = false;
+    int32 SmokeFollowTrack = INDEX_NONE;
+
+#if WITH_EDITOR
+    void UpdateCapture(float Dt);
+    FString CaptureDirectory;
+    int32 CaptureFrame = 0;
+    float CaptureRelayWait = 0.0f;
+    bool bCaptureShowcaseStarted = false;
+#endif
 };

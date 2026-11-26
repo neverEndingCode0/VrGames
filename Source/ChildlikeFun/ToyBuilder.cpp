@@ -1,6 +1,5 @@
 #include "ToyScene.h"
 
-#include "Algo/Count.h"
 #include "Components/BoxComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SphereComponent.h"
@@ -139,6 +138,10 @@ void UChildlikeToyScene::SetBuildRoomVisibility(bool bShow, bool bWholeHouse)
     bBuildWholeHouse = bShow && bWholeHouse;
     const bool bLegacyRoom = bShow && !bWholeHouse;
     SetHouseVisible(bBuildWholeHouse);
+    if (WorkshopBackdrop && bLegacyRoom)
+    {
+        WorkshopBackdrop->SetHiddenInGame(true, true);
+    }
     for (UStaticMeshComponent* SurfacePart : BuildRoomShell)
     {
         SurfacePart->SetHiddenInGame(!bLegacyRoom);
@@ -242,7 +245,7 @@ bool UChildlikeToyScene::AddBuildPiece(EWorkshopPiece Piece, const FTransform& P
 
 int32 UChildlikeToyScene::CountBuildDominoes() const
 {
-    return Algo::CountIf(BuildObjects, [](const FBuiltObject& Object) { return Object.Piece == EWorkshopPiece::Domino; });
+    return BuildDominoCount;
 }
 
 bool UChildlikeToyScene::LoadBuildLayout(int32& Room)
@@ -431,6 +434,7 @@ void UChildlikeToyScene::SpawnBuildPiece(EWorkshopPiece Piece, const FTransform&
     else if (Piece == EWorkshopPiece::Domino)
     {
         Body = MakeBuildDomino(Pose.GetLocation());
+        ++BuildDominoCount;
         Color %= UE_ARRAY_COUNT(BuildTileMeshes);
         if (!BuildTileMeshes[Color])
         {
@@ -505,6 +509,7 @@ bool UChildlikeToyScene::UndoBuild()
     for (int32 Remaining = Count; Remaining > 0; --Remaining)
     {
         FBuiltObject Object = BuildObjects.Pop(EAllowShrinking::No);
+        BuildDominoCount -= int32(Object.Piece == EWorkshopPiece::Domino);
         if (Object.Hinge)
         {
             Object.Hinge->BreakConstraint();

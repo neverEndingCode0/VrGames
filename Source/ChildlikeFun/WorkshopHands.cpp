@@ -4,10 +4,12 @@
 
 #if PLATFORM_ANDROID
 #include "PICO_HandTrackingComponent.h"
-#include "Materials/MaterialInterface.h"
 #include "MotionControllerComponent.h"
-#include "ProceduralMeshComponent.h"
 #include "UObject/ConstructorHelpers.h"
+#endif
+#if PLATFORM_ANDROID || WITH_EDITOR
+#include "Materials/MaterialInterface.h"
+#include "ProceduralMeshComponent.h"
 
 namespace
 {
@@ -94,7 +96,8 @@ void AWorkshopPawn::CreatePicoHands()
 
 void AWorkshopPawn::BuildControllerHands()
 {
-#if PLATFORM_ANDROID
+#if PLATFORM_ANDROID || WITH_EDITOR
+    UMaterialInterface* Surface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/HandSurface.HandSurface"));
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(ControllerHands); ++Index)
     {
         const double Inner = Index == 0 ? 1.0 : -1.0;
@@ -160,7 +163,7 @@ void AWorkshopPawn::BuildControllerHands()
         {
             const FGripMesh& Mesh = *Meshes[Section];
             Hand->CreateMeshSection_LinearColor(Section, Mesh.Vertices, Mesh.Triangles, Mesh.Normals, Mesh.UVs, {}, {}, false);
-            Hand->SetMaterial(Section, HandModels[Index]->GetMaterial(0));
+            Hand->SetMaterial(Section, Surface);
         }
         Hand->SetMeshSectionVisible(2, false);
         Hand->RegisterComponent();

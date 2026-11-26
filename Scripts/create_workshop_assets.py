@@ -481,6 +481,7 @@ def make_xr_input():
         ("PlayToy", ["PICO_Right_Trigger_Axis"], True, 0.5),
         ("LeftPinch", ["PICO_Left_Trigger_Axis"], True, 0.5),
         ("ResetToy", ["PICO_Right_B_Click"], False, None),
+        ("RaceSteer", ["PICO_Right_Thumbstick_X", "Gamepad_LeftX"], True, None),
     ):
         asset_name = f"IA_{name}"
         package = f"{directory}/{asset_name}"

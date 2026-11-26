@@ -188,6 +188,43 @@ void UChildlikeToyScene::BuildTable()
     }
 }
 
+void UChildlikeToyScene::BuildWorkshopBackdrop()
+{
+    WorkshopBackdrop = Pivot(FVector::ZeroVector, SceneRoot);
+    UMaterialInterface* Oak = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/WorkshopOak.WorkshopOak"));
+    UMaterialInterface* Plaster = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/WorkshopPlaster.WorkshopPlaster"));
+    auto* Floor = Finish(Oak ? Oak : WorkshopWood.Get(), FColor(218, 207, 191), 0.91f);
+    Floor->SetScalarParameterValue(TEXT("Tiling"), 2.8f);
+    auto* Walls = Finish(Plaster ? Plaster : Paint.Get(), FColor(224, 216, 200), 0.95f);
+    auto* Trim = Finish(WorkshopWood, FColor(223, 211, 198), 0.72f);
+    UMaterialInterface* Green = Surface(FColor(79, 118, 104), 0.92f);
+    UMaterialInterface* Linen = Surface(FColor(208, 190, 166), 0.94f);
+    UMaterialInterface* Paper = Surface(FColor(233, 213, 176), 0.98f);
+    Box(WorkshopBackdrop, {26, 0, -2.0}, {543, 442, 3.5}, Floor);
+    Box(WorkshopBackdrop, {285, 0, 138}, {13, 442, 276}, Walls);
+    for (double Side : {-1.0, 1.0})
+    {
+        Box(WorkshopBackdrop, {26, Side * 215, 138}, {535, 12, 276}, Walls);
+        Box(WorkshopBackdrop, {26, Side * 208, 3.1}, {531, 2, 6.2}, Trim);
+    }
+    Box(WorkshopBackdrop, {277.5, 0, 3.1}, {2, 416, 6.2}, Trim);
+    Box(WorkshopBackdrop, {256, 32, 40}, {44, 187, 6.3}, Trim);
+    Box(WorkshopBackdrop, {255, 32, 46.0}, {40, 180, 6.0}, Linen);
+    Box(WorkshopBackdrop, {273, 32, 23}, {6, 184, 36}, Trim);
+    for (double Side : {-1.0, 1.0})
+    {
+        Cylinder(WorkshopBackdrop, {240, 32 + Side * 82, 20}, 2.45f, 40.0f, Trim);
+        Box(WorkshopBackdrop, {275, 21 + 46 * Side, 166}, {4.2, 74, 58}, Trim);
+        Box(WorkshopBackdrop, {272.5, 21 + 46 * Side, 166}, {1.0, 69, 53}, Paper);
+        Box(WorkshopBackdrop, {271.8, 21 + 46 * Side, 166}, {0.36, 45, 25}, Green)
+            ->SetRelativeRotation(FRotator(0, 0, Side * 23));
+    }
+    Cylinder(WorkshopBackdrop, {252, -136, 2.9}, 13.2f, 5.8f, Trim);
+    Cylinder(WorkshopBackdrop, {252, -136, 66}, 1.1f, 130.0f, Trim);
+    const FVector2D Shade[] = {{23, 0.0}, {22.6, 1.2}, {16.4, 28.0}, {15.9, 28.1}, {22.4, 0.0}};
+    Lathe(WorkshopBackdrop, {252, -136, 123}, Shade, Paper);
+}
+
 void UChildlikeToyScene::BuildTabletop(UMaterialInterface* Wood)
 {
     constexpr double Thickness = 3.1;
@@ -312,6 +349,14 @@ void UChildlikeToyScene::BuildYoYo()
         Segment->SetHiddenInGame(true);
         Segment->SetCastShadow(false);
     }
+    UMaterialInterface* Glow = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/InterfaceSurface.InterfaceSurface"));
+    YoYoTrailMaterial = Finish(Glow ? Glow : Paint.Get(), FColor(104, 222, 214), 0.56f);
+    for (TObjectPtr<UStaticMeshComponent>& Segment : YoYoTrail)
+    {
+        Segment = Cylinder(SceneRoot, YoYoPosition, 0.25f, 1.0f, YoYoTrailMaterial);
+        Segment->SetHiddenInGame(true);
+        Segment->SetCastShadow(false);
+    }
 }
 
 void UChildlikeToyScene::BuildTop()
@@ -339,11 +384,11 @@ void UChildlikeToyScene::BuildTop()
 void UChildlikeToyScene::BuildCar()
 {
     UMaterialInterface* Cream = Surface(FColor(244, 224, 183), 0.69f);
-    UMaterialInterface* Paintwork = Surface(FColor(234, 116, 39), 0.29f, 0.21f);
+    UMaterialInterface* Paintwork = Surface(FColor(234, 112, 36), 0.24f, 0.30f);
     UMaterialInterface* Bumper = Surface(FColor(38, 41, 43), 0.64f);
     UMaterialInterface* Rubber = Surface(FColor(30, 30, 32), 0.89f);
     UMaterialInterface* Hubs = Surface(FColor(173, 184, 188), 0.44f, 0.58f);
-    UMaterialInterface* Glass = Surface(FColor(53, 91, 112), 0.21f, 0.35f);
+    UMaterialInterface* Glass = Surface(FColor(37, 68, 84), 0.17f, 0.43f);
     UMaterialInterface* Tail = Surface(FColor(188, 38, 27), 0.22f);
     CarStart = TabletopPlacement(2);
     CarBody = CollisionBox(CarStart, {9.55, 5.1, 2.1});
@@ -360,20 +405,93 @@ void UChildlikeToyScene::BuildCar()
     CarRoof->RegisterComponent();
 
     USceneComponent* Chassis = CarBody;
-    Box(Chassis, FVector::ZeroVector, {19, 10.4, 4.2}, Paintwork);
-    Box(Chassis, {-1.0, 0, 3.1}, {9.6, 8.5, 2.4}, Glass);
-    Box(Chassis, {-1.4, 0, 4.5}, {7.2, 8.25, 0.95}, Paintwork);
-    Box(Chassis, {4.65, 0, 2.3}, {7.2, 3.0, 0.38}, Cream);
-    Box(Chassis, {-8.1, 0, 3.9}, {2.6, 12.0, 0.6}, Bumper);
-    Box(Chassis, {9.5, 0, -0.8}, {1.25, 11.4, 1.95}, Bumper);
-    Box(Chassis, {-9.5, 0, -0.65}, {1.0, 11.2, 1.4}, Bumper);
+    struct FCarSection { double X, HalfWidth, Lower, Crown; };
+    const auto MakeShell = [&](TConstArrayView<FCarSection> Sections, UMaterialInterface* Material)
+    {
+        static const FVector2D Rim[] = {{-.67,0},{.67,0},{.89,.12},{1,.39},{.97,.68},{.83,.88},
+            {.54,.98},{0,1},{-.54,.98},{-.83,.88},{-.97,.68},{-1,.39},{-.89,.12}};
+        constexpr int32 Points = UE_ARRAY_COUNT(Rim);
+        TArray<FVector> Vertices, Normals;
+        TArray<FVector2D> UVs;
+        TArray<int32> Triangles;
+        for (int32 Ring = 0; Ring < Sections.Num(); ++Ring)
+        {
+            const FCarSection& Section = Sections[Ring];
+            for (int32 Index = 0; Index < Points; ++Index)
+            {
+                Vertices.Emplace(Section.X, Rim[Index].X * Section.HalfWidth,
+                    FMath::Lerp(Section.Lower, Section.Crown, Rim[Index].Y));
+                UVs.Emplace(double(Ring) / (Sections.Num() - 1), double(Index) / Points);
+            }
+        }
+        for (int32 Ring = 0; Ring < Sections.Num(); ++Ring)
+        {
+            for (int32 Index = 0; Index < Points; ++Index)
+            {
+                const int32 Next = (Index + 1) % Points;
+                const int32 Previous = (Index + Points - 1) % Points;
+                const FVector CrossSection = Vertices[Ring * Points + Next] - Vertices[Ring * Points + Previous];
+                const FVector Lengthwise = Vertices[FMath::Min(Ring + 1, Sections.Num() - 1) * Points + Index]
+                    - Vertices[FMath::Max(Ring - 1, 0) * Points + Index];
+                Normals.Add(FVector::CrossProduct(CrossSection, Lengthwise).GetSafeNormal());
+                if (Ring + 1 < Sections.Num())
+                {
+                    const int32 Along = Ring * Points + Index;
+                    const int32 Across = Ring * Points + Next;
+                    Triangles.Append({Along, Along + Points, Across, Across, Along + Points, Across + Points});
+                }
+            }
+        }
+        for (const int32 End : {0, Sections.Num() - 1})
+        {
+            const FCarSection& Section = Sections[End];
+            const int32 Center = Vertices.Add(FVector(Section.X, 0, (Section.Lower + Section.Crown) * 0.5));
+            const bool bFront = End > 0;
+            Normals.Add(bFront ? FVector::ForwardVector : -FVector::ForwardVector);
+            UVs.Emplace(0.5, 0.5);
+            for (int32 Index = 0; Index < Points; ++Index)
+            {
+                const int32 A = End * Points + Index;
+                const int32 B = End * Points + (Index + 1) % Points;
+                Triangles.Append({Center, bFront ? B : A, bFront ? A : B});
+            }
+        }
+        auto* Mesh = CreatePart<UProceduralMeshComponent>(GetOwner(), Chassis, FVector::ZeroVector);
+        Mesh->CreateMeshSection_LinearColor(0, Vertices, Triangles, Normals, UVs, {}, {}, false);
+        Mesh->SetMaterial(0, Material);
+        Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Mesh->RegisterComponent();
+    };
+    const FCarSection BodyShape[] = {{-9.8,4.2,-1.0,1.45},{-9.15,4.98,-1.51,2.15},{-7.4,5.34,-1.68,2.45},
+        {-5.7,5.38,-1.63,2.40},{-2.5,5.00,-1.52,2.32},{1.7,4.98,-1.52,2.35},
+        {5.4,5.36,-1.56,2.35},{7.1,5.27,-1.51,2.13},{9.16,4.80,-1.24,1.69},{9.81,4.14,-.77,1.11}};
+    const FCarSection Canopy[] = {{-6.0,3.82,2.14,2.42},{-4.65,4.0,2.11,3.61},{-3.47,3.93,2.10,4.69},
+        {-2.35,3.77,2.11,4.89},{.1,3.72,2.12,4.79},{1.43,3.73,2.13,4.40},{3.66,4.0,2.04,2.51}};
+    const FCarSection RoofPanel[] = {{-3.8,2.78,4.27,4.48},{-3.31,3.29,4.43,4.82},
+        {-2.38,3.50,4.46,5.03},{.32,3.38,4.32,4.94},{1.53,3.07,4.02,4.48}};
+    MakeShell(BodyShape, Paintwork);
+    MakeShell(Canopy, Glass);
+    MakeShell(RoofPanel, Paintwork);
+    for (double Side : {-1.0, 1.0})
+    {
+        auto* Stripe = Box(Chassis, {5.14, Side * 0.88, 2.35}, {4.9, 0.83, 0.13}, Cream);
+        Stripe->SetRelativeRotation(FRotator(-3.9, 0, 0));
+        Box(Chassis, {-6.93, Side * 3.15, 3.02}, {0.70, 0.62, 1.5}, Bumper);
+    }
+    Box(Chassis, {-7.43, 0, 3.76}, {2.22, 10.52, 0.57}, Paintwork);
+    Box(Chassis, {9.48, 0, -0.62}, {1.24, 9.75, 1.16}, Bumper);
+    Box(Chassis, {-9.49, 0, -0.58}, {1.02, 9.50, 1.17}, Bumper);
+    Box(Chassis, {9.84, 0, 0.24}, {0.24, 4.15, 0.86}, Bumper);
+    Box(Chassis, {-10.04, 0, 0.49}, {0.18, 2.1, 0.58}, Cream);
     const FVector2D Tire[] = {{0,-1.07},{2.24,-1.07},{2.52,-0.73},{2.52,0.73},{2.24,1.07},{0,1.07}};
     int32 Index = 0;
     for (double Side : {-1.0, 1.0})
     {
-        Box(Chassis, {9.56, Side * 3.53, 0.88}, {0.28, 2.6, 1.45}, Cream);
-        Box(Chassis, {-9.56, Side * 3.45, 0.85}, {0.26, 2.5, 1.2}, Tail);
-        Box(Chassis, {-0.8, Side * 5.23, -0.23}, {7.0, 0.48, 0.65}, Cream);
+        Cylinder(Chassis, {9.54, Side * 3.55, 0.91}, 1.08f, 0.6f, Bumper, FRotator(90, 0, 0));
+        Cylinder(Chassis, {9.87, Side * 3.55, 0.91}, 0.83f, 0.13f, Cream, FRotator(90, 0, 0));
+        Box(Chassis, {-9.70, Side * 3.31, 0.79}, {0.40, 2.02, 0.75}, Tail);
+        Box(Chassis, {-0.8, Side * 5.03, -0.08}, {6.3, 0.22, 0.46}, Cream);
+        Box(Chassis, {-1.75, Side * 4.77, 2.26}, {1.25, 0.32, 0.18}, Bumper);
         for (double Offset : {6.2, -6.2})
         {
             const FVector Position(Offset, Side * 5.55, -0.58);
@@ -383,9 +501,16 @@ void UChildlikeToyScene::BuildCar()
             Wheel->SetAngularDamping(0.35f);
             Wheel->BodyInstance.bUseCCD = true;
             SetContactMaterial(Wheel, 0.79f, 0.17f);
-            Cylinder(Wheel, {0, 0, Side * 1.09}, 1.52f, 0.23f, Hubs);
-            Box(Wheel, {0, 0, Side * 1.24}, {2.7, 0.28, 0.14}, Bumper);
-            Box(Wheel, {0, 0, Side * 1.24}, {0.28, 2.7, 0.14}, Bumper);
+            Cylinder(Wheel, {0, 0, Side * 1.10}, 1.67f, 0.22f, Hubs);
+            Cylinder(Wheel, {0, 0, Side * 1.23}, 1.32f, 0.10f, Bumper);
+            for (int32 Spoke = 0; Spoke < 5; ++Spoke)
+            {
+                const FRotator SpokeRotation(0, 72.0 * Spoke, 0);
+                auto* Rib = Box(Wheel, SpokeRotation.Vector() * 0.77 + FVector(0, 0, Side * 1.31),
+                    {1.08, 0.21, 0.12}, Hubs);
+                Rib->SetRelativeRotation(SpokeRotation);
+            }
+            Cylinder(Wheel, {0, 0, Side * 1.36}, 0.40f, 0.13f, Hubs);
 
             UPhysicsConstraintComponent* Axle = CreatePart<UPhysicsConstraintComponent>(GetOwner(), Chassis,
                 Position, FRotator(0, 90, 0));
@@ -453,6 +578,14 @@ void UChildlikeToyScene::BuildCube()
     for (int32 I = 0; I < 6; ++I)
     {
         Faces[I] = Surface(Colors[I], 0.38f);
+    }
+    UMaterialInterface* Glow = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/InterfaceSurface.InterfaceSurface"));
+    CubeTurnLight = Finish(Glow ? Glow : Paint.Get(), FColor(255, 231, 160), 0.55f);
+    for (TObjectPtr<UStaticMeshComponent>& Rim : CubeTurnRim)
+    {
+        Rim = Box(CubeFrame, FVector::ZeroVector, FVector::OneVector, CubeTurnLight);
+        Rim->SetHiddenInGame(true);
+        Rim->SetCastShadow(false);
     }
 
     for (int32 X = -1; X <= 1; ++X)

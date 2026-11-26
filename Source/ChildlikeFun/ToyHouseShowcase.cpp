@@ -1,5 +1,6 @@
 #include "ToyScene.h"
 
+#include "Components/BoxComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -9,6 +10,8 @@ namespace
 {
 constexpr int32 HallTiles = 500;
 constexpr int32 RoomTiles = (UChildlikeToyScene::HouseDominoCount - HallTiles) / 4;
+constexpr int32 RaisedTiles = 375;
+constexpr int32 FestivalRoomTiles = (UChildlikeToyScene::FestivalDominoCount - HallTiles) / 4 - RaisedTiles;
 constexpr double TileSpacing = 3.52;
 constexpr double RoomTileSpacing = 3.32;
 constexpr double TileCenterZ = 5.37;
@@ -18,7 +21,10 @@ constexpr double HallRight = 210.0;
 constexpr double HouseEnd = 2058.0;
 constexpr double LobbyLeft = -184.0;
 constexpr double LobbyBack = -176.0;
-constexpr double RoomDepth = 540.0;
+constexpr double RoomDepth = 708.0;
+constexpr double RampX = -32.0;
+constexpr double RampTop = 551.0;
+constexpr double RampFoot = 255.0;
 constexpr double CeilingHeight = 274.0;
 constexpr double OpeningHeight = 202.0;
 constexpr double CameraWallMargin = 50.0;
@@ -54,30 +60,37 @@ FVector RoomPoint(const FHouseRoom& Room, FVector2D Local, double Height)
     return FVector(Room.DoorX + Local.X * Room.Lateral, RoomBoundary(Room) + Local.Y * Room.Side, Height);
 }
 
-TArray<FVector2D> ZigzagWaypoints()
+double FurnitureHeight(int32 RoomIndex)
+{
+    return RoomIndex == 2 ? 49.0 : 71.0;
+}
+
+TArray<FVector2D> ZigzagWaypoints(bool bFestival)
 {
     TArray<FVector2D> Path;
     constexpr double Pitch = 18.0;
+    const int32 Rows = bFestival ? 29 : 25;
     Path.Emplace(0, 67);
-    for (int32 Row = 0; Row < 25; ++Row)
+    for (int32 Row = 0; Row < Rows; ++Row)
     {
-        const double Edge = Row % 2 == 0 ? 472 + 26 * FMath::Sin(Row * 0.32) : 64 + 17 * FMath::Sin(Row * 0.41);
+        const double Edge = Row % 2 == 0 ? (bFestival ? 509.0 : 472.0) + 26 * FMath::Sin(Row * 0.32)
+            : 64 + 17 * FMath::Sin(Row * 0.41);
         Path.Emplace(Row * Pitch, Edge);
         Path.Emplace((Row + 1) * Pitch, Edge);
     }
-    Path.Emplace(25 * Pitch, 83);
+    Path.Emplace(Rows * Pitch, 83);
     return Path;
 }
 
-TArray<FVector2D> SpiralWaypoints()
+TArray<FVector2D> SpiralWaypoints(bool bFestival)
 {
     TArray<FVector2D> Path = {{0, 67}};
     constexpr double Pitch = 18.5;
-    for (int32 Turn = 0; Turn < 12; ++Turn)
+    for (int32 Turn = 0; Turn < (bFestival ? 15 : 12); ++Turn)
     {
         const double Inset = Turn * Pitch;
-        const double Right = 483 - Inset;
-        const double Back = 484 - Inset;
+        const double Right = (bFestival ? 524 : 483) - Inset;
+        const double Back = (bFestival ? 534 : 484) - Inset;
         const double Front = 67 + Inset;
         if (Right - Inset < 42 || Back - Front < 42)
         {
@@ -88,6 +101,20 @@ TArray<FVector2D> SpiralWaypoints()
         Path.Emplace(Right, Front);
         Path.Emplace(Inset + Pitch, Front);
     }
+    return Path;
+}
+
+TArray<FVector2D> RaisedWaypoints()
+{
+    TArray<FVector2D> Path = {{148.0, 577.0}};
+    for (int32 Lane = 0; Lane < 10; ++Lane)
+    {
+        const double X = 148.0 - Lane * 18.0;
+        const double End = Lane % 2 == 0 ? 658.0 : 577.0;
+        Path.Emplace(X, End);
+        Path.Emplace(X - 18.0, End);
+    }
+    Path.Emplace(RampX, 224.0);
     return Path;
 }
 
@@ -111,30 +138,42 @@ TArray<FVector2D> RoundCorners(TConstArrayView<FVector2D> Corners)
     return Path;
 }
 
-void TraceRoomTrack(const FHouseRoom& Room, bool bSpiral, TArray<FTransform>& Poses, TArray<uint8>& Colors)
+void TraceRoomTrack(const FHouseRoom& Room, TConstArrayView<FVector2D> Corners, int32 Count, bool bSpiral,
+    bool bFestival, double PlatformHeight, TArray<FTransform>& Poses, TArray<uint8>& Colors)
 {
-    const TArray<FVector2D> Corners = bSpiral ? SpiralWaypoints() : ZigzagWaypoints();
     const TArray<FVector2D> Route = RoundCorners(Corners);
     TArray<double> Length = {0.0};
     for (int32 Index = 1; Index < Route.Num(); ++Index)
     {
         Length.Add(Length.Last() + FVector2D::Distance(Route[Index - 1], Route[Index]));
     }
+    const double Spacing = PlatformHeight > 0.0 ? Length.Last() / (Count - 1) : RoomTileSpacing;
+    check(Spacing > 3.0 && (Count - 1) * Spacing <= Length.Last() + 0.001);
     int32 Cursor = 0;
-    for (int32 Index = 0; Index < RoomTiles; ++Index)
+    for (int32 Index = 0; Index < Count; ++Index)
     {
-        const double Distance = Index * RoomTileSpacing;
+        const double Distance = Index * Spacing;
         while (Cursor + 2 < Length.Num() && Length[Cursor + 1] < Distance)
         {
             ++Cursor;
         }
         const double Mix = (Distance - Length[Cursor]) / (Length[Cursor + 1] - Length[Cursor]);
         const FVector2D Local = FMath::Lerp(Route[Cursor], Route[Cursor + 1], Mix);
-        const FVector Position = RoomPoint(Room, Local, TileCenterZ);
+        const double Height = PlatformHeight * FMath::Clamp((Local.Y - RampFoot) / (RampTop - RampFoot), 0.0, 1.0);
+        const FVector Position = RoomPoint(Room, Local, TileCenterZ + Height);
         const FVector Heading = RoomPoint(Room, Route[Cursor + 1] - Route[Cursor], 0) - RoomPoint(Room, FVector2D::ZeroVector, 0);
         Poses.Emplace(Heading.Rotation(), Position);
 
-        if (bSpiral)
+        if (bFestival)
+        {
+            const FVector2D Offset = Local - FVector2D(249, 302);
+            const double Pattern = bSpiral ? Offset.Size() + 49.0 * FMath::Cos(6.0 * FMath::Atan2(Offset.Y, Offset.X))
+                : Local.Y + 82.0 * FMath::Sin(Local.X / 46.0) + 34.0 * FMath::Sin(Local.X / 19.0);
+            const uint8 Palette[] = {4, 3, 1, 2, 0, 5, 3, 4};
+            const int32 Band = PlatformHeight > 0.0 ? Index / 14 : FMath::FloorToInt(Pattern / 25.0);
+            Colors.Add(Palette[FMath::Abs(Band) % UE_ARRAY_COUNT(Palette)]);
+        }
+        else if (bSpiral)
         {
             const FVector2D Offset = Local - FVector2D(220, 270);
             const double Angle = FMath::Atan2(Offset.Y, Offset.X);
@@ -236,108 +275,158 @@ bool UChildlikeToyScene::IsInBuildHouse(FVector Point)
     return false;
 }
 
-int32 UChildlikeToyScene::GetShowcaseFocusRoom(bool bPreferLatest) const
+FBox UChildlikeToyScene::GetShowcaseTravelBounds(int32 Room) const
 {
+    if (ShowcaseLayout != EShowcaseLayout::Echo && Room == 1)
+    {
+        // The main line enters the hall through the open doorway. Keep one continuous
+        // camera lane below the lintel so the entry never looks like a solid wall.
+        return FBox(FVector(LobbyLeft + 4.5, HallLeft + 4.5, 0.0),
+            FVector(HouseEnd - 4.5, HallRight - 4.5, OpeningHeight));
+    }
+    return GetRoomViewBounds(Room);
+}
+
+int32 UChildlikeToyScene::FindShowcaseCameraTrack(int32 PreferredTrack, bool bPreferLatest) const
+{
+    if (ShowcaseTracks.IsEmpty())
+    {
+        return INDEX_NONE;
+    }
     if (ShowcaseStage == EShowcaseStage::Ready || ShowcaseStage == EShowcaseStage::Rolling)
     {
         return 0;
     }
-    if (ShowcaseStage == EShowcaseStage::Rung)
+    if (ShowcaseStage == EShowcaseStage::Rung && ShowcaseTracks.IsValidIndex(ShowcaseLastBell))
     {
-        return ShowcaseTracks.IsValidIndex(ShowcaseLastBell) ? ShowcaseTracks[ShowcaseLastBell].Room : 0;
+        return ShowcaseLastBell;
     }
     if (ShowcaseStage == EShowcaseStage::Stalled)
     {
-        int32 Room, Tile;
-        if (GetShowcaseStall(Room, Tile))
+        const int32 Stopped = ShowcaseTracks.IndexOfByPredicate([](const FShowcaseTrack& Track)
         {
-            return Room;
+            return Track.bStalled;
+        });
+        if (Stopped != INDEX_NONE)
+        {
+            return Stopped;
         }
     }
-    // Close follow stays on one physical front. Overview visits newly started branches.
+    const auto IsRunning = [this](int32 Index)
+    {
+        const FShowcaseTrack& Track = ShowcaseTracks[Index];
+        return Track.bRunning && !Track.bRung && !Track.bStalled;
+    };
+    if (PreferredTrack > 0 && ShowcaseTracks.IsValidIndex(PreferredTrack) && IsRunning(PreferredTrack))
+    {
+        return PreferredTrack;
+    }
+    if (!bPreferLatest && ShowcaseLayout == EShowcaseLayout::Festival)
+    {
+        for (int32 Index = 1; Index < ShowcaseTracks.Num(); ++Index)
+        {
+            if (ShowcaseTracks[Index].RelaySource == 0 && IsRunning(Index))
+            {
+                return Index;
+            }
+        }
+    }
     for (int32 Offset = 1; Offset < ShowcaseTracks.Num(); ++Offset)
     {
         const int32 Index = bPreferLatest ? ShowcaseTracks.Num() - Offset : Offset;
-        const FShowcaseTrack& Track = ShowcaseTracks[Index];
-        if (Track.bRunning && !Track.bRung)
+        if (IsRunning(Index))
         {
-            return Track.Room;
+            return Index;
         }
     }
-    if (const int32 Armed = GetShowcaseArmedRoom(); Armed != INDEX_NONE)
+    if (IsRunning(0))
     {
-        return Armed;
+        return 0;
     }
-    return ShowcaseStage == EShowcaseStage::Tumbling ? 0 : 1;
+    const int32 Waiting = ShowcaseTracks.IndexOfByPredicate([](const FShowcaseTrack& Track) { return Track.bArmed; });
+    return Waiting != INDEX_NONE ? Waiting : 0;
 }
 
-FTransform UChildlikeToyScene::GetShowcaseFollowPose(int32 Room, int32& Direction) const
+int32 UChildlikeToyScene::GetShowcaseFocusRoom() const
 {
-    const FShowcaseTrack* Track = ShowcaseTracks.FindByPredicate([Room](const FShowcaseTrack& Line)
-    {
-        return Line.Room == Room;
-    });
-    if (!Track)
-    {
-        Track = &ShowcaseTracks[0];
-    }
-    const int32 Front = FMath::Min(Track->Fallen + 2, Track->Count - 1);
-    const FVector Focus = Track->Fallen == 0 ? BuildObjects[Track->Starter].Body->GetComponentLocation()
-        : ShowcaseTiles[Track->First + Front].Rest.GetLocation();
-    constexpr double FollowDistance = 221.0;
-    FVector Position = Focus + FVector(-FollowDistance, 0, 0);
+    const int32 Track = FindShowcaseCameraTrack(INDEX_NONE, true);
+    return Track == INDEX_NONE || ShowcaseStage == EShowcaseStage::Ready || ShowcaseStage == EShowcaseStage::Rolling
+        ? 0 : ShowcaseTracks[Track].Room;
+}
 
-    const FBox RoomVolume = GetRoomViewBounds(Room);
-    if (RoomVolume.IsValid)
+FShowcaseFollowTarget UChildlikeToyScene::GetShowcaseFollowTarget(int32 PreviousTrack) const
+{
+    FShowcaseFollowTarget Target;
+    Target.Track = FindShowcaseCameraTrack(PreviousTrack, false);
+    if (Target.Track == INDEX_NONE)
     {
-        const FVector2D Inset(CameraWallMargin, CameraWallMargin);
-        const FBox2D Bounds(FVector2D(RoomVolume.Min) + Inset, FVector2D(RoomVolume.Max) - Inset);
-        static constexpr double Bearings[] = {180, 0, -135, 135, -45, 45, -90, 90};
-        const auto Candidate = [&](int32 Index, double Distance)
+        return Target;
+    }
+    const FShowcaseTrack& Track = ShowcaseTracks[Target.Track];
+    Target.Room = Track.Room;
+    int32 Front = FMath::Clamp(Track.Fallen - 1, 0, Track.Count - 1);
+    const UBoxComponent* Falling = nullptr;
+    // Pick the leading visibly tipping physics body. The count can lag this body
+    // by a few frames while the tile passes the angle used for the score.
+    for (int32 Index = FMath::Min(Track.Fallen + 1, Track.ActiveEnd - 1);
+        Index >= FMath::Max(Track.ActiveBegin, Front - 2); --Index)
+    {
+        const UBoxComponent* Body = ShowcaseTiles[Track.First + Index].Body;
+        if (Body && Body->GetUpVector().Z < 0.995)
         {
-            FVector Eye = Focus + FRotator(0.0, Bearings[Index], 0.0).Vector() * Distance;
-            if (Index < 2)
-            {
-                Eye.Y = FMath::Clamp(Eye.Y, Bounds.Min.Y + 0.5, Bounds.Max.Y - 0.5);
-            }
-            return Eye;
-        };
-        const auto FindEye = [&](int32 Index, FVector& Eye)
-        {
-            for (const double Distance : {FollowDistance, 182.0, 148.0, 110.0})
-            {
-                Eye = Candidate(Index, Distance);
-                if (Bounds.IsInside(FVector2D(Eye)))
-                {
-                    return true;
-                }
-            }
-            return false;
-        };
-        if (Direction == INDEX_NONE || !FindEye(Direction, Position))
-        {
-            Direction = INDEX_NONE;
-            for (int32 Index = 0; Index < UE_ARRAY_COUNT(Bearings); ++Index)
-            {
-                if (FindEye(Index, Position))
-                {
-                    Direction = Index;
-                    break;
-                }
-            }
-            if (Direction == INDEX_NONE)
-            {
-                const FVector2D Safe = Bounds.GetClosestPointTo(FVector2D(Position));
-                Position = FVector(Safe.X, Safe.Y, Focus.Z);
-            }
+            Falling = Body;
+            Front = Index;
+            break;
         }
     }
-    else
+    const FTransform& Rest = ShowcaseTiles[Track.First + Front].Rest;
+    Target.Focus = Falling ? Falling->GetComponentLocation()
+        : Track.Fallen == 0 ? BuildObjects[Track.Starter].Body->GetComponentLocation() : Rest.GetLocation();
+    const int32 Behind = FMath::Max(0, Front - 5);
+    const int32 Ahead = FMath::Min(Track.Count - 1, Front + 6);
+    Target.Direction = (ShowcaseTiles[Track.First + Ahead].Rest.GetLocation()
+        - ShowcaseTiles[Track.First + Behind].Rest.GetLocation()).GetSafeNormal2D();
+    if (Target.Direction.IsNearlyZero())
     {
-        Direction = 0;
-        Position.X = FMath::Max(Position.X, -128.0);
+        Target.Direction = Rest.GetRotation().GetForwardVector().GetSafeNormal2D();
     }
-    return FTransform((Focus - Position).Rotation(), Position);
+    if (ShowcaseLayout == EShowcaseLayout::Echo && Target.Focus.X < BuilderDoorX)
+    {
+        Target.Room = 0;
+    }
+    return Target;
+}
+
+FVector UChildlikeToyScene::GetShowcaseFollowEye(const FShowcaseFollowTarget& Target, const FVector& PreviousEye) const
+{
+    const FBox Room = GetShowcaseTravelBounds(Target.Room);
+    const FVector Desired = Target.Focus - Target.Direction * 158.0 + FVector(0, 0, 119.0);
+    if (!Room.IsValid)
+    {
+        return FVector(FMath::Max(Desired.X, -128.0), Desired.Y, FMath::Max(Desired.Z, 126.0));
+    }
+
+    const FVector Inset(CameraWallMargin * 0.6, CameraWallMargin * 0.6, 0.0);
+    const FBox Safe(Room.Min + Inset, Room.Max - Inset);
+    const double Height = FMath::Clamp(Desired.Z, 126.0, Room.Max.Z - 28.0);
+    FVector Best = Safe.GetClosestPointTo(Desired);
+    double BestCost = TNumericLimits<double>::Max();
+    const bool bHasPreviousEye = Safe.IsInsideOrOn(PreviousEye);
+    for (double Angle : {0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0})
+    {
+        const FVector Offset = (-Target.Direction * 158.0).RotateAngleAxis(Angle, FVector::UpVector);
+        FVector Eye = Safe.GetClosestPointTo(Target.Focus + Offset);
+        Eye.Z = Height;
+        const double TooClose = FMath::Max(0.0, 87.0 - FVector::Dist2D(Eye, Target.Focus));
+        const double Cost = FVector::DistSquared2D(Eye, Desired) + FMath::Square(TooClose) * 10.0
+            + (bHasPreviousEye ? 0.85 * FVector::DistSquared2D(Eye, PreviousEye) : 0.0);
+        if (Cost < BestCost)
+        {
+            Best = Eye;
+            BestCost = Cost;
+        }
+    }
+    return Best;
 }
 
 FTransform UChildlikeToyScene::GetShowcaseOverviewPose(int32 Room) const
@@ -361,6 +450,10 @@ FTransform UChildlikeToyScene::GetShowcaseOverviewPose(int32 Room) const
 
 void UChildlikeToyScene::SetHouseVisible(bool bShow)
 {
+    if (WorkshopBackdrop)
+    {
+        WorkshopBackdrop->SetHiddenInGame(bShow, true);
+    }
     if (!BuildHouseRoot)
     {
         if (!bShow)
@@ -390,6 +483,7 @@ void UChildlikeToyScene::BuildHouseArchitecture()
     UMaterialInterface* LobbyRunner = Surface(FColor(84, 103, 99), 0.91f);
     UMaterialInterface* Enamel = Surface(FColor(32, 90, 86), 0.32f);
     UMaterialInterface* Gold = Surface(FColor(239, 181, 99), 0.26f, 0.45f);
+    UMaterialInterface* BedLinen = Surface(FColor(115, 155, 148), 0.94f);
     auto Part = [&](FVector Point, FVector Size, UMaterialInterface* Material, bool bSolid = false)
     {
         UStaticMeshComponent* Component = Box(BuildHouseRoot, Point, Size, Material, bSolid);
@@ -482,7 +576,7 @@ void UChildlikeToyScene::BuildHouseArchitecture()
         // Use the space above the route for furniture and room-specific details.
         const FRotator IntoRoom(0, Room.Side < 0 ? 90.0 : -90.0, 0);
         MakeShowcasePlaque(FVector(MiddleX, FarY - Room.Side * 4.3, 154.0), FVector2D(104, 17), IntoRoom, Room.Name, BuildHouseRoot, Enamel, Gold);
-        Part(FVector(MiddleX, FarY - Room.Side * 12.0, 91), FVector(199, 24, 3.4), BuildWood);
+        Part(FVector(MiddleX, FarY - Room.Side * 12.0, 91), FVector(199, 24, 3.4), BuildWood, true);
         for (int32 Jar = 0; Jar < 5; ++Jar)
         {
             const FVector Center(MiddleX + (Jar - 2) * 36.0, FarY - Room.Side * 13.0, 92.7);
@@ -501,12 +595,36 @@ void UChildlikeToyScene::BuildHouseArchitecture()
         }
         const double BenchX = Room.Lateral > 0 ? Room.Left + 20.0 : Room.Right - 20.0;
         const double BenchY = WallY + Room.Side * 240.0;
-        Part(FVector(BenchX, BenchY, 42), FVector(31.0, 93, 5.4), BuildWood);
+        Part(FVector(BenchX, BenchY, 42), FVector(31.0, 93, 5.4), BuildWood, true);
         for (double Leg : {-38.0, 38.0})
         {
             Part(FVector(BenchX, BenchY + Leg, 20), FVector(27.0, 4.5, 40.0), Enamel);
         }
 
+        const bool bBed = Index == 2;
+        const double Height = FurnitureHeight(Index);
+        const double Thickness = bBed ? 13.0 : 4.0;
+        const double Lower = Height - Thickness;
+        Part(RoomPoint(Room, FVector2D(58.0, 617.0), Height - Thickness * 0.5),
+            FVector(222, 132, Thickness), bBed ? BedLinen : BuildWood.Get(), true);
+        Part(RoomPoint(Room, FVector2D(58.0, 617.0), Lower - 4.5), FVector(216, 126, 9), BuildWood);
+        for (double X : {-43.0, 159.0})
+        {
+            for (double Y : {559.0, 674.0})
+            {
+                const double Leg = Lower - 7.5;
+                Part(RoomPoint(Room, FVector2D(X, Y), Leg * 0.5), FVector(8.5, 8.5, Leg), BuildWood, true);
+            }
+        }
+        if (bBed)
+        {
+            Part(RoomPoint(Room, FVector2D(58.0, 686.0), 49.0), FVector(226, 5.4, 83), BuildWood, true);
+            for (const double X : {1.0, 111.0})
+            {
+                Shape(BuildSphereMesh, BuildHouseRoot, RoomPoint(Room, FVector2D(X, 674.3), Height + 2.7),
+                    FVector(86, 13.7, 8.0), Porcelain);
+            }
+        }
     }
 }
 
@@ -516,8 +634,10 @@ void UChildlikeToyScene::BuildHouseShowcase()
     MakeShowcasePlaque(FVector(225, HallY, 190.0), FVector2D(93, 15), FRotator(0, 180, 0), GetShowcaseName(ShowcaseLayout));
     TArray<FTransform> Poses;
     TArray<uint8> Colors;
-    Poses.Reserve(RoomTiles);
-    Colors.Reserve(RoomTiles);
+    const bool bFestival = ShowcaseLayout == EShowcaseLayout::Festival;
+    const int32 FloorTiles = bFestival ? FestivalRoomTiles : RoomTiles;
+    Poses.Reserve(FloorTiles);
+    Colors.Reserve(FloorTiles);
     for (int32 Index = 0; Index < HallTiles; ++Index)
     {
         Poses.Emplace(FRotator::ZeroRotator, FVector(MainStart + Index * TileSpacing, HallY, TileCenterZ));
@@ -530,15 +650,52 @@ void UChildlikeToyScene::BuildHouseShowcase()
     {
         const FHouseRoom& Room = Rooms[Index];
         const double WallY = RoomBoundary(Room);
-        Poses.Reset();
-        Colors.Reset();
-        const bool bSpiral = (Index % 2 == 0) == bStars;
-        TraceRoomTrack(Room, bSpiral, Poses, Colors);
         const int32 RelayTile = FMath::RoundToInt((Room.DoorX - MainStart) / TileSpacing);
         const EShowcaseTrigger Trigger = Index == 2 ? EShowcaseTrigger::Slider
             : (Index % 2 == 0) == bStars ? EShowcaseTrigger::Pendulum : EShowcaseTrigger::Ball;
-        AddShowcaseTrack(Poses, Colors, Index + 2, Trigger, RelayTile);
-        FShowcaseTrack& Branch = ShowcaseTracks.Last();
+        const int32 FirstBranch = ShowcaseTracks.Num();
+        if (bFestival)
+        {
+            const double TopZ = FurnitureHeight(Index);
+            Poses.Reset();
+            Colors.Reset();
+            const TArray<FVector2D> Route = RaisedWaypoints();
+            TraceRoomTrack(Room, Route, RaisedTiles, false, true, TopZ, Poses, Colors);
+            AddShowcaseTrack(Poses, Colors, Index + 2, EShowcaseTrigger::Slider, RelayTile);
+
+            // Each raised line rolls off real furniture onto a supported ramp.
+            const FVector RampEntry = RoomPoint(Room, FVector2D(RampX, RampTop), TopZ);
+            const FVector RampExit = RoomPoint(Room, FVector2D(RampX, RampFoot), 0.1);
+            const FVector Along = RampExit - RampEntry;
+            const FQuat Facing = Along.Rotation().Quaternion();
+            const FVector Center = (RampEntry + RampExit) * 0.5;
+            auto* Deck = Box(ShowcaseRoot, Center - Facing.GetUpVector() * 1.6,
+                FVector(Along.Size(), 27.0, 3.2), BuildWood, true);
+            Deck->SetRelativeRotation(Facing);
+            for (double Side : {-1.0, 1.0})
+            {
+                auto* Rail = Box(ShowcaseRoot, Center + Facing.GetRightVector() * (Side * 12.7)
+                    + Facing.GetUpVector() * 0.34, FVector(Along.Size(), 0.97, 0.69), ShowcaseGold);
+                Rail->SetRelativeRotation(Facing);
+                Rail->SetCastShadow(false);
+            }
+            for (double Offset : {0.22, 0.59})
+            {
+                const FVector Brace = FMath::Lerp(RampEntry, RampExit, Offset);
+                Box(ShowcaseRoot, FVector(Brace.X, Brace.Y, (Brace.Z - 2.0) * 0.5),
+                    FVector(24.0, 6.3, Brace.Z - 2.0), ShowcaseEnamel);
+            }
+        }
+
+        Poses.Reset();
+        Colors.Reset();
+        const bool bSpiral = (Index % 2 == 0) == (bStars || bFestival);
+        const TArray<FVector2D> FloorRoute = bSpiral ? SpiralWaypoints(bFestival) : ZigzagWaypoints(bFestival);
+        TraceRoomTrack(Room, FloorRoute, FloorTiles, bSpiral, bFestival, 0.0, Poses, Colors);
+        AddShowcaseTrack(Poses, Colors, Index + 2, Trigger, bFestival ? RaisedTiles - 1 : RelayTile,
+            bFestival ? FirstBranch : 0);
+
+        FShowcaseTrack& Branch = ShowcaseTracks[FirstBranch];
         const double PivotY = HallY + Room.Side * 7.2;
         const double TriggerX = MainStart + RelayTile * TileSpacing + 2.1;
         Branch.RelayArm = Pivot(FVector(TriggerX, PivotY, 2.9), ShowcaseRoot);

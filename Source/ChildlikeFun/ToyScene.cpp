@@ -5,6 +5,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/TextureCube.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/PackageName.h"
 #include "ProceduralMeshComponent.h"
 #include "UObject/ConstructorHelpers.h"
@@ -96,6 +97,10 @@ void UChildlikeToyScene::Build(bool bPreview, bool bPicoLighting)
     if (!bPreview)
     {
         SetContactMaterial(CollisionBox({0, 0, -4}, {650, 650, 4}, true), 0.52f, 0.11f);
+        if (!bPicoLighting)
+        {
+            BuildWorkshopBackdrop();
+        }
     }
     BuildYoYo();
     BuildTop();
@@ -119,16 +124,25 @@ void UChildlikeToyScene::Build(bool bPreview, bool bPicoLighting)
 void UChildlikeToyScene::Reset(int32 Index)
 {
     ReturnToTable(Index);
-    if (Index != 3)
+    if (Index == 3)
     {
-        return;
+        ResetCubePuzzle();
     }
+}
 
+void UChildlikeToyScene::ResetCubePuzzle()
+{
     CubeQueue.Reset();
+    CubeHistory.Reset();
     ActiveTurn = FIntPoint(-1, 0);
     CubeMoves = 0;
-    TurnElapsed = TurnFromAngle = DragAngle = DragAngularSpeed = 0.0f;
+    CubeScrambleTurns = 0;
+    bUndoingCubeTurn = false;
+    TurnElapsed = TurnFromAngle = DragAngle = DragTargetAngle = DragAngularSpeed = 0.0f;
     DragFace = INDEX_NONE;
+    CubePulseFace = INDEX_NONE;
+    CubePulseTime = 0.0f;
+    DrawCubeTurnLight(INDEX_NONE, 0.0f, 0.0f);
     for (FCubie& Cubie : Cubies)
     {
         Cubie.Cell = Cubie.Home;
@@ -146,6 +160,8 @@ void UChildlikeToyScene::ReturnToTable(int32 Index)
 {
     if (Index == 0)
     {
+        YoYoCues.Reset();
+        ClearYoYoTrail();
         YoYoState = EYoYoState::Parked;
         PaidOutCord = YoYoSpin = YoYoRoll = TugWindow = 0;
         YoYoVelocity = YoYoAnchorVelocity = FVector::ZeroVector;
@@ -210,14 +226,30 @@ void UChildlikeToyScene::TurnCube(int32 Face, int32 Direction)
     }
 }
 
-void UChildlikeToyScene::ScrambleCube()
+void UChildlikeToyScene::ScrambleCube(int32 TurnCount)
 {
-    int32 PreviousAxis = -1;
-    for (int32 Move = 0; Move < 14; ++Move)
+    if (IsCubeTurning())
+    {
+        return;
+    }
+    ResetCubePuzzle();
+    CubeScrambleTurns = FMath::Clamp(TurnCount, 1, 24);
+    int32 PreviousAxis = FMath::RandRange(0, 2);
+    for (int32 Move = 0; Move < CubeScrambleTurns; ++Move)
     {
         const int32 Axis = (PreviousAxis + FMath::RandRange(1, 2)) % 3;
         TurnCube(Axis * 2 + FMath::RandRange(0, 1), FMath::RandBool() ? 1 : -1);
         PreviousAxis = Axis;
+    }
+}
+
+void UChildlikeToyScene::UndoCubeTurn()
+{
+    if (CanUndoCubeTurn())
+    {
+        const FIntPoint Previous = CubeHistory.Pop(EAllowShrinking::No);
+        bUndoingCubeTurn = true;
+        TurnCube(Previous.X, -Previous.Y);
     }
 }
 
@@ -231,22 +263,79 @@ void UChildlikeToyScene::UpdateCube(float Dt)
     {
         if (CubeQueue.IsEmpty())
         {
+            if (CubePulseFace != INDEX_NONE)
+            {
+                constexpr float PulseLength = 0.22f;
+                CubePulseTime += Dt;
+                if (CubePulseTime >= PulseLength)
+                {
+                    CubePulseFace = INDEX_NONE;
+                }
+                DrawCubeTurnLight(CubePulseFace, 0.0f, FMath::Max(0.0f, 1.0f - CubePulseTime / PulseLength));
+            }
             return;
         }
         ActiveTurn = CubeQueue[0];
         CubeQueue.RemoveAt(0, EAllowShrinking::No);
         TurnElapsed = TurnFromAngle = 0.0f;
+        TurnDuration = TurnTime;
+        bSettlingCubeTurn = false;
     }
 
     TurnElapsed += Dt;
-    const float Fraction = FMath::Clamp(TurnElapsed / TurnTime, 0.0f, 1.0f);
-    const float Ease = Fraction * Fraction * (3.0f - 2.0f * Fraction);
+    const float Fraction = FMath::Clamp(TurnElapsed / TurnDuration, 0.0f, 1.0f);
+    const float Ease = bSettlingCubeTurn ? FMath::InterpEaseOut(0.0f, 1.0f, Fraction, 2.7f)
+        : FMath::SmoothStep(0.0f, 1.0f, Fraction);
     const float Angle = FMath::Lerp(TurnFromAngle, UE_HALF_PI * ActiveTurn.Y, Ease);
     PoseCubeTurn(ActiveTurn.X, Angle, Fraction >= 1.0f);
+    DrawCubeTurnLight(ActiveTurn.X, Angle, FMath::Lerp(0.48f, 0.91f, Ease));
     if (Fraction >= 1.0f)
     {
-        CubeMoves += ActiveTurn.Y != 0;
+        CubePulseFace = ActiveTurn.X;
+        CubePulseTime = ActiveTurn.Y == 0 ? 0.16f : 0.0f;
+        if (CubeScrambleTurns > 0)
+        {
+            --CubeScrambleTurns;
+        }
+        else if (bUndoingCubeTurn)
+        {
+            --CubeMoves;
+            bUndoingCubeTurn = false;
+        }
+        else if (ActiveTurn.Y != 0)
+        {
+            CubeHistory.Add(ActiveTurn);
+            ++CubeMoves;
+        }
         ActiveTurn = FIntPoint(INDEX_NONE, 0);
+    }
+}
+
+void UChildlikeToyScene::DrawCubeTurnLight(int32 Face, float Angle, float Pulse)
+{
+    static const FColor LightTints[] = {FColor(253, 249, 230), FColor(255, 218, 94), FColor(98, 240, 170),
+        FColor(110, 189, 255), FColor(255, 166, 96), FColor(255, 124, 137)};
+    if (Face != INDEX_NONE)
+    {
+        CubeTurnLight->SetVectorParameterValue(TEXT("Tint"), FLinearColor(LightTints[Face]));
+    }
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(CubeTurnRim); ++Index)
+    {
+        UStaticMeshComponent* Rim = CubeTurnRim[Index];
+        Rim->SetHiddenInGame(Face == INDEX_NONE);
+        if (Face != INDEX_NONE)
+        {
+            const FVector Normal = CubeAxis(Face);
+            const int32 EdgeAxis = (Face / 2 + 1 + Index / 2) % 3;
+            const int32 SpanAxis = (Face / 2 + 1 + (Index / 2 + 1) % 2) % 3;
+            const FQuat Rotation(Normal, Angle);
+            FVector Position = Normal * 7.18;
+            Position[EdgeAxis] = (Index % 2 ? -1.0 : 1.0) * FMath::Lerp(8.04, 7.22, Pulse);
+            FVector Size(0.44 * Pulse);
+            Size[SpanAxis] = 14.47;
+            Rim->SetRelativeLocationAndRotation(Rotation.RotateVector(Position), Rotation);
+            Rim->SetRelativeScale3D(Size / 100.0);
+        }
     }
 }
 
@@ -331,7 +420,11 @@ bool UChildlikeToyScene::BeginCubeDrag(FVector Finger, FVector Sweep)
             PreviousCubeRadial = Radial.GetSafeNormal();
         }
     }
-    DragAngle = DragAngularSpeed = 0;
+    DragAngle = DragTargetAngle = DragAngularSpeed = 0;
+    if (DragFace != INDEX_NONE)
+    {
+        DrawCubeTurnLight(DragFace, 0.0f, 0.56f);
+    }
     return DragFace != INDEX_NONE;
 }
 
@@ -359,13 +452,16 @@ bool UChildlikeToyScene::MoveCubeDrag(FVector Finger, float Dt)
     const double Sine = FVector::DotProduct(Normal, FVector::CrossProduct(PreviousCubeRadial, Radial));
     const double Cosine = FVector::DotProduct(PreviousCubeRadial, Radial);
     const float Step = FMath::Atan2(Sine, Cosine);
-    DragAngle = FMath::Clamp(DragAngle + Step, -float(UE_HALF_PI), float(UE_HALF_PI));
+    DragTargetAngle = FMath::Clamp(DragTargetAngle + Step, -float(UE_HALF_PI), float(UE_HALF_PI));
+    const float Follow = Dt >= 0.001f ? 1.0f - FMath::Exp(-72.0f * Dt) : 1.0f;
+    DragAngle = FMath::Lerp(DragAngle, DragTargetAngle, Follow);
     if (Dt >= 0.001f)
     {
-        DragAngularSpeed = FMath::Clamp(Step / Dt, -24.0f, 24.0f);
+        DragAngularSpeed = FMath::Lerp(DragAngularSpeed, FMath::Clamp(Step / Dt, -24.0f, 24.0f), Follow);
     }
     PreviousCubeRadial = Radial;
     PoseCubeTurn(DragFace, DragAngle, false);
+    DrawCubeTurnLight(DragFace, DragAngle, 0.58f + 0.34f * FMath::Abs(DragAngle) / UE_HALF_PI);
     return true;
 }
 
@@ -378,7 +474,7 @@ void UChildlikeToyScene::ReleaseCubeDrag(bool bCommit)
     // After the finger leaves the layer, its remaining motion can carry it past the detent.
     const float RemainingMotion = FMath::Abs(DragAngle) > 0.19f && DragAngle * DragAngularSpeed > 0.0f
         ? DragAngularSpeed * 0.024f : 0.0f;
-    const float SettlingAngle = DragAngle + RemainingMotion;
+    const float SettlingAngle = DragTargetAngle + RemainingMotion;
     const int32 Direction = bCommit && FMath::Abs(SettlingAngle) >= UE_PI / 4.0f ? FMath::Sign(SettlingAngle) : 0;
     ActiveTurn = FIntPoint(DragFace, Direction);
     if (Direction != 0)
@@ -387,6 +483,8 @@ void UChildlikeToyScene::ReleaseCubeDrag(bool bCommit)
     }
     TurnFromAngle = DragAngle;
     TurnElapsed = 0.0f;
+    TurnDuration = 0.064f + 0.097f * FMath::Abs(UE_HALF_PI * Direction - DragAngle) / UE_HALF_PI;
+    bSettlingCubeTurn = true;
     DragFace = INDEX_NONE;
-    DragAngle = DragAngularSpeed = 0.0f;
+    DragAngle = DragTargetAngle = DragAngularSpeed = 0.0f;
 }

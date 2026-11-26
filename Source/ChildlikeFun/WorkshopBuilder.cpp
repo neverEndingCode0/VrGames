@@ -121,7 +121,8 @@ void AWorkshopPawn::UpdateRoomView(const UChildlikeToyScene& Toys)
 {
     const bool bShowcase = BuilderPanel == EBuilderPanel::Showcase;
     const int32 Room = bShowcase ? IsFollowingShowcase() ? FollowRoom : ShowcaseViewRoom : BuildViewRoom;
-    RoomViewBounds = Toys.GetRoomViewBounds(Room);
+    RoomViewBounds = bShowcase && ShowcaseCamera == EShowcaseCamera::Close
+        ? Toys.GetShowcaseTravelBounds(Room) : Toys.GetRoomViewBounds(Room);
     float Fade = 0.0f;
     if (RoomViewBounds.IsValid)
     {
@@ -153,6 +154,9 @@ void AWorkshopPawn::SetShowcaseCamera(UChildlikeToyScene& Toys, EShowcaseCamera 
     {
         return;
     }
+    ViewRig->SetRelativeTransform(FTransform::Identity);
+    ViewPitch = 0.0;
+    FollowHeadPitch = Camera->GetRelativeRotation().Pitch;
     if (IsFollowingShowcase())
     {
         SetActorTransform(FollowReturnView);
@@ -169,10 +173,18 @@ void AWorkshopPawn::SetShowcaseCamera(UChildlikeToyScene& Toys, EShowcaseCamera 
     }
     else
     {
-        FollowRoom = FollowDirection = INDEX_NONE;
+        FollowRoom = FollowTrack = INDEX_NONE;
         UpdateShowcaseFollow(Toys, 0.0f);
     }
     UE_LOG(LogTemp, Display, TEXT("CHILDLIKE SHOWCASE CAMERA MODE %d"), int32(Mode));
+}
+
+void AWorkshopPawn::ApplyViewPitch()
+{
+    // Pitch the view around the tracked eye without pitching the controller origin.
+    const FQuat Tilt = FRotator(ViewPitch, 0, 0).Quaternion();
+    const FVector Pivot = Camera->GetRelativeLocation();
+    ViewRig->SetRelativeLocationAndRotation(Pivot - Tilt.RotateVector(Pivot), Tilt);
 }
 
 void AWorkshopPawn::UpdateShowcaseFollow(const UChildlikeToyScene& Toys, float Dt)
@@ -182,42 +194,66 @@ void AWorkshopPawn::UpdateShowcaseFollow(const UChildlikeToyScene& Toys, float D
         return;
     }
     const bool bOverview = ShowcaseCamera == EShowcaseCamera::Overview;
-    const int32 Room = Toys.GetShowcaseFocusRoom(bOverview);
-    if (bOverview && Room == FollowRoom)
+    const FShowcaseFollowTarget Target = bOverview ? FShowcaseFollowTarget() : Toys.GetShowcaseFollowTarget(FollowTrack);
+    if (!bOverview && Target.Track == INDEX_NONE)
     {
         return;
     }
-    const int32 PreviousDirection = FollowDirection;
+    const int32 Room = bOverview ? Toys.GetShowcaseFocusRoom() : Target.Room;
+    if (bOverview && Room == FollowRoom)
+    {
+        ApplyViewPitch();
+        return;
+    }
+    const FTransform Overview = bOverview ? Toys.GetShowcaseOverviewPose(Room) : FTransform::Identity;
+    const FVector Destination = bOverview ? Overview.GetLocation()
+        : Toys.GetShowcaseFollowEye(Target, Room == FollowRoom ? FollowAnchor : Camera->GetComponentLocation());
+    FollowTrack = Target.Track;
     if (Room != FollowRoom)
     {
-        FollowDirection = INDEX_NONE;
-    }
-    const FTransform Pose = bOverview ? Toys.GetShowcaseOverviewPose(Room) : Toys.GetShowcaseFollowPose(Room, FollowDirection);
-    const FVector2D Destination(Pose.GetLocation());
-    if (Room != FollowRoom || FollowDirection != PreviousDirection)
-    {
+        const FRotator Aim = bOverview ? Overview.Rotator() : (Target.Focus - Destination).Rotation();
+        const double Yaw = Aim.Yaw;
+        const double PreviousYaw = FollowRoom == INDEX_NONE ? Camera->GetComponentRotation().Yaw : FollowYaw;
+        const double AlignYaw = FMath::FindDeltaAngleDegrees(PreviousYaw, Yaw);
         FollowRoom = Room;
         FollowAnchor = Destination;
-        const double AlignYaw = FMath::FindDeltaAngleDegrees(Camera->GetComponentRotation().Yaw, Pose.Rotator().Yaw);
+        FollowYaw = Yaw;
+        ViewPitch = FMath::Clamp(Aim.Pitch - FollowHeadPitch, -58.0, 30.0);
+        RoomFadeUntil = GetWorld()->GetTimeSeconds() + RoomFadeTime;
+        FadeRoomView(1.0f);
         SetActorRotation(FRotator(0, GetActorRotation().Yaw + AlignYaw, 0));
-        if (bOverview)
-        {
-            AddActorWorldOffset(FVector(0, 0, Pose.GetLocation().Z - Camera->GetComponentLocation().Z));
-        }
-        MoveToBuildView(Destination);
+        ApplyViewPitch();
+        AddActorWorldOffset(Destination - Camera->GetComponentLocation());
+        bPlayCardVisible = false;
         UE_LOG(LogTemp, Display, TEXT("CHILDLIKE SHOWCASE FOLLOW VIEW ROOM %d MODE %d"), Room, int32(ShowcaseCamera));
         return;
     }
-    // Shift the tracking origin. The headset can still turn, lean, and move relative to it.
+    // Both ends of the camera path stay in the same convex interior. Changing the
+    // preferred side of a turn uses the normal movement limits instead of a snap.
     const double StepTime = FMath::Min(Dt, 0.05f);
-    FVector2D Step = (Destination - FollowAnchor) * (1.0 - FMath::Exp(-6.0 * StepTime));
-    const double MaxStep = 110.0 * StepTime;
-    if (Step.SizeSquared() > FMath::Square(MaxStep))
+    const FVector Eye = Camera->GetComponentLocation();
+    FVector Step = (Destination - FollowAnchor) * (1.0 - FMath::Exp(-7.0 * StepTime));
+    const double Lift = FMath::Clamp(Step.Z, -65.0 * StepTime, 65.0 * StepTime);
+    Step.Z = 0.0;
+    Step = Step.GetClampedToMaxSize(238.0 * StepTime);
+    Step.Z = Lift;
+    const FBox Bounds = Toys.GetShowcaseTravelBounds(Room);
+    if (Bounds.IsValid)
     {
-        Step = Step.GetSafeNormal() * MaxStep;
+        for (int32 Axis = 0; Axis < 3; ++Axis)
+        {
+            Step[Axis] = FMath::Clamp(Step[Axis], FMath::Min(0.0, Bounds.Min[Axis] + 21.0 - Eye[Axis]),
+                FMath::Max(0.0, Bounds.Max[Axis] - 21.0 - Eye[Axis]));
+        }
     }
     FollowAnchor += Step;
-    AddActorWorldOffset(FVector(Step.X, Step.Y, 0));
+    const FRotator Aim = (Target.Focus - FollowAnchor).Rotation();
+    const double Turn = FMath::Clamp(FMath::FindDeltaAngleDegrees(FollowYaw, Aim.Yaw), -98.0 * StepTime, 98.0 * StepTime);
+    FollowYaw = FRotator::NormalizeAxis(FollowYaw + Turn);
+    ViewPitch = FMath::FInterpConstantTo(ViewPitch, FMath::Clamp(Aim.Pitch - FollowHeadPitch, -58.0, 30.0), StepTime, 53.0);
+    SetActorRotation(FRotator(0, GetActorRotation().Yaw + Turn, 0));
+    ApplyViewPitch();
+    AddActorWorldOffset(Step + Eye - Camera->GetComponentLocation());
 }
 
 void AWorkshopPawn::UpdateShowcaseFeedback(const UChildlikeToyScene& Toys)
@@ -332,6 +368,8 @@ void AWorkshopPawn::ActivateBuilderAction(UChildlikeToyScene& Toys, EPlayAction 
     case EPlayAction::ShowcaseLaunch:
         if (Toys.LaunchShowcase())
         {
+            CollapsePlaybackMenu();
+            SetShowcaseCamera(Toys, static_cast<EShowcaseCamera>(Journey->PreferredShowcaseCamera));
             PlayFeedback(EFeedback::Touch, Toys.GetShowcaseButtonLocation());
         }
         break;
@@ -347,6 +385,11 @@ void AWorkshopPawn::ActivateBuilderAction(UChildlikeToyScene& Toys, EPlayAction 
         if (Payload >= int32(EShowcaseCamera::Fixed) && Payload <= int32(EShowcaseCamera::Overview))
         {
             SetShowcaseCamera(Toys, static_cast<EShowcaseCamera>(Payload));
+            if (Journey->PreferredShowcaseCamera != uint8(Payload))
+            {
+                Journey->PreferredShowcaseCamera = uint8(Payload);
+                SaveJourney();
+            }
         }
         break;
     case EPlayAction::ShowcaseRooms:
@@ -368,12 +411,14 @@ void AWorkshopPawn::ActivateBuilderAction(UChildlikeToyScene& Toys, EPlayAction 
     case EPlayAction::ShowcaseRelease:
         if (Toys.ReleaseShowcaseRelay(Payload))
         {
+            CollapsePlaybackMenu();
             PlayFeedback(EFeedback::Progress, Camera->GetComponentLocation());
         }
         break;
     case EPlayAction::ShowcaseContinue:
         if (Toys.ContinueShowcase())
         {
+            CollapsePlaybackMenu();
             PlayFeedback(EFeedback::Touch, Camera->GetComponentLocation());
         }
         break;

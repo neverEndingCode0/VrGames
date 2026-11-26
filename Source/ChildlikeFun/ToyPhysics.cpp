@@ -32,6 +32,9 @@ void UChildlikeToyScene::Grab(int32 Index, const FTransform& Grip, bool bKeepPos
 {
     if (Index == 0)
     {
+        YoYoCues.Reset();
+        ClearYoYoTrail();
+        LatestYoYoGrip = Grip;
         YoYoAnchor = PreviousYoYoAnchor = Grip.GetLocation();
         YoYoWrist = Grip.GetRotation();
         PaidOutCord = YoYoSpin = YoYoRoll = TugWindow = 0.0;
@@ -64,6 +67,11 @@ void UChildlikeToyScene::MoveGrip(int32 Index, const FTransform& Grip, FVector V
 {
     if (Index == 0)
     {
+        LatestYoYoGrip = Grip;
+        if (IsYoYoTrickPlaying())
+        {
+            return;
+        }
         YoYoAnchor = Grip.GetLocation();
         YoYoAnchorVelocity = Velocity;
         YoYoWrist = Grip.GetRotation();
@@ -81,6 +89,7 @@ void UChildlikeToyScene::LetGo(int32 Index, const FTransform& Grip, FVector Velo
 {
     if (Index == 0)
     {
+        YoYoCues.Reset();
         if (YoYoState == EYoYoState::InHand)
         {
             YoYoVelocity = Velocity;
@@ -299,6 +308,14 @@ float UChildlikeToyScene::GetYoYoExtension() const
 
 void UChildlikeToyScene::ReleaseYoYoSpool(FVector Velocity, FVector AngularVelocity)
 {
+    if (!IsYoYoTrickPlaying())
+    {
+        ReleaseYoYoAtGrip(Velocity, AngularVelocity);
+    }
+}
+
+void UChildlikeToyScene::ReleaseYoYoAtGrip(FVector Velocity, FVector AngularVelocity)
+{
     if (!IsYoYoInHand())
     {
         return;
@@ -339,6 +356,10 @@ void UChildlikeToyScene::UpdateYoYo(float Dt)
     {
         return;
     }
+    if (IsYoYoTrickPlaying() && Dt > 0.0f)
+    {
+        AdvanceYoYoTrick(Dt);
+    }
     if (IsYoYoInHand())
     {
         YoYoPosition = YoYoAnchor - FVector::UpVector * GripClearance;
@@ -355,6 +376,7 @@ void UChildlikeToyScene::UpdateYoYo(float Dt)
     }
     PreviousYoYoAnchor = YoYoAnchor;
     DrawYoYo();
+    UpdateYoYoTrail(Dt);
 }
 
 void UChildlikeToyScene::StepYoYo(double Dt, FVector Anchor)

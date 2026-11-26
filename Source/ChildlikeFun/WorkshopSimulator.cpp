@@ -75,6 +75,23 @@ void AWorkshopPawn::PlayHeldToyFromGaze(UChildlikeToyScene& Toys, int32 Directio
     }
 }
 
+void AWorkshopPawn::SwingSleepingYoYo(UChildlikeToyScene& Toys)
+{
+    if (HeldToy != 0 || !Toys.IsYoYoSleeping() || !HandMovements.IsEmpty())
+    {
+        return;
+    }
+    BeginEmulatorHandMotion();
+    const FTransform& Grip = Grips[1].Pose;
+    const FVector Anchor = Grip.GetLocation();
+    const FQuat Rotation = Grip.GetRotation();
+    // Keep the string paid out. The anchor motion transfers momentum to the
+    // sleeping yo-yo through the same string constraint as a real hand movement.
+    QueueSimulatorMove(1, Anchor + FVector(0, -24.0, 0), Rotation, 0.21f);
+    QueueSimulatorMove(1, Anchor + FVector(0, 24.0, 0), Rotation, 0.39f);
+    QueueSimulatorMove(1, Anchor, Rotation, 0.29f);
+}
+
 void AWorkshopPawn::StopEmulatorToyMotion()
 {
     if (bEmulatorGaze)
@@ -275,8 +292,10 @@ void AWorkshopPawn::SimulateToyMotion(UChildlikeToyScene& Toys, int32 Direction)
     {
         PressAction();
         const FVector Spindle = Toys.TabletopPlacement(1) + FVector(0, 0, 11.8);
-        const FQuat Ready = FQuat(FVector::UpVector, Direction * -0.78) * Rotation;
-        const FQuat Twisted = FQuat(FVector::UpVector, Direction * 1.36) * Rotation;
+        const bool bSlow = Direction == 2;
+        const double TurnDirection = Direction < 0 ? -1.0 : 1.0;
+        const FQuat Ready = FQuat(FVector::UpVector, TurnDirection * (bSlow ? -0.55 : -0.78)) * Rotation;
+        const FQuat Twisted = FQuat(FVector::UpVector, TurnDirection * (bSlow ? 0.86 : 1.36)) * Rotation;
         if (bEmulatorGaze)
         {
             FVector Clear = Right.GetLocation();
@@ -296,7 +315,7 @@ void AWorkshopPawn::SimulateToyMotion(UChildlikeToyScene& Toys, int32 Direction)
         {
             QueueSimulatorMove(1, Spindle, Ready, 0.58f);
         }
-        QueueSimulatorMove(1, Spindle, Twisted, 0.064f, EHandAction::UnpinchRight);
+        QueueSimulatorMove(1, Spindle, Twisted, bSlow ? 0.082f : 0.064f, EHandAction::UnpinchRight);
     }
     else if (HeldToy == 2 || (HeldToy == INDEX_NONE && FocusedToy == 2))
     {
@@ -320,12 +339,12 @@ void AWorkshopPawn::SimulateToyMotion(UChildlikeToyScene& Toys, int32 Direction)
         Radial[(AxisIndex + 1) % 3] = 4.0;
         const FVector FaceCenter = Axis * 7.17;
         QueueSimulatorMove(0, Cube.TransformPosition(FaceCenter + Radial), LeftRotation, 0.34f, EHandAction::PinchLeft);
-        constexpr int32 Segments = 4;
+        constexpr int32 Segments = 6;
         for (int32 I = 1; I <= Segments; ++I)
         {
             const double Angle = Direction * UE_HALF_PI * double(I) / Segments;
             const FVector Edge = Cube.TransformPosition(FaceCenter + FQuat(Axis, Angle).RotateVector(Radial));
-            QueueSimulatorMove(0, Edge, LeftRotation, 0.052f, I == Segments ? EHandAction::UnpinchLeft : EHandAction::None);
+            QueueSimulatorMove(0, Edge, LeftRotation, 0.035f, I == Segments ? EHandAction::UnpinchLeft : EHandAction::None);
         }
     }
 }

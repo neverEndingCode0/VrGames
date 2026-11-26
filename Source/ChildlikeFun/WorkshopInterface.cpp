@@ -22,6 +22,7 @@ constexpr FColor Cream(250, 239, 213);
 constexpr FColor Copper(245, 189, 104);
 constexpr FColor Mint(150, 239, 202);
 constexpr FColor Muted(194, 203, 201);
+constexpr double PlaybackMenuTimeout = 3.5;
 
 void SetCaption(UTextRenderComponent& Label, const FString& Caption)
 {
@@ -41,9 +42,10 @@ UMaterialInstanceDynamic* Tint(UStaticMeshComponent& Plate, FColor Color)
     return Material;
 }
 
-FVector CardHalfExtent(const FQuat& Rotation)
+FVector CardHalfExtent(const FQuat& Rotation, bool bTab)
 {
-    return Rotation.GetRightVector().GetAbs() * 31.0 + Rotation.GetUpVector().GetAbs() * 16.5 + FVector(1.5);
+    return Rotation.GetRightVector().GetAbs() * (bTab ? 13.5 : 31.0)
+        + Rotation.GetUpVector().GetAbs() * (bTab ? 3.5 : 16.5) + FVector(1.5);
 }
 }
 
@@ -106,7 +108,6 @@ void AWorkshopPawn::CreatePlayCard(UStaticMesh* Mesh, UMaterialInterface* Materi
         CardButtons[Index] = MakePlate(FName(*FString::Printf(TEXT("CardButton%d"), Index)));
         CardButtonText[Index] = MakeText(FName(*FString::Printf(TEXT("CardButtonText%d"), Index)), 2.62f, Cream);
     }
-    CardProgress = MakePlate(TEXT("CardProgress"));
     PlayCard->SetHiddenInGame(true, true);
 }
 
@@ -129,8 +130,10 @@ void AWorkshopPawn::InitializeInterface()
     Tint(*ToyLabelPlate, FColor(20, 27, 28));
     Tint(*CardBackground, FColor(24, 31, 33));
     Tint(*CardAccent, Copper);
-    Tint(*CardProgress, Mint);
-    Tint(*ToyLabelProgress, Mint);
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(ConfirmSparks); ++Index)
+    {
+        Tint(*ConfirmSparks[Index], Index % 2 == 0 ? Copper : Mint);
+    }
     Tint(*GazeDot, FColor(251, 253, 255));
     Tint(*GazeDotOutline, FColor(17, 23, 26));
     UMaterialInterface* Base = CardButtons[0]->GetMaterial(0);
@@ -165,6 +168,23 @@ void AWorkshopPawn::PlayFeedback(EFeedback Feedback, const FVector& Location) co
 AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlikeToyScene& Toys, bool bBusy) const
 {
     FPlayCardContent Card;
+    if (Toys.IsRaceOpen())
+    {
+        Card.Title = bNewRaceRecord ? TEXT("刷新本机纪录") : Toys.IsRaceFinished() ? TEXT("计时完成") : TEXT("遥控赛车");
+        Card.Detail = RaceTimeCaption(Toys);
+        if (!Toys.IsRaceFinished())
+        {
+            Card.Add(TEXT("油门"), EPlayAction::RaceGo);
+            Card.Add(TEXT("刹车"), EPlayAction::RaceBrake);
+            Card.Add(TEXT("倒车"), EPlayAction::RaceReverse);
+            Card.Add(bRaceAssist ? TEXT("辅助开") : TEXT("辅助关"), EPlayAction::RaceAssist);
+            Card.Add(TEXT("左转"), EPlayAction::RaceSteer, true, -1);
+            Card.Add(TEXT("右转"), EPlayAction::RaceSteer, true, 1);
+        }
+        Card.Add(Toys.IsRaceFinished() ? TEXT("再跑一次") : TEXT("重摆"), EPlayAction::RaceReset);
+        Card.Add(TEXT("回主页"), EPlayAction::LeaveRace);
+        return Card;
+    }
     if (bJourneySummary)
     {
         Card.Title = TEXT("开园路线完成");
@@ -178,7 +198,8 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
     if (BuilderPanel == EBuilderPanel::ShowcasePicker)
     {
         Card.Title = TEXT("机关模板");
-        Card.Detail = TEXT("万牌全屋接力 · 工坊快玩");
+        Card.Detail = TEXT("床面、桌面、斜坡和跨房间接力");
+        Card.Add(Toys.GetShowcaseName(EShowcaseLayout::Festival), EPlayAction::ShowcaseChoose, true, int32(EShowcaseLayout::Festival));
         Card.Add(Toys.GetShowcaseName(EShowcaseLayout::Waves), EPlayAction::ShowcaseChoose, true, int32(EShowcaseLayout::Waves));
         Card.Add(Toys.GetShowcaseName(EShowcaseLayout::Stars), EPlayAction::ShowcaseChoose, true, int32(EShowcaseLayout::Stars));
         Card.Add(Toys.GetShowcaseName(EShowcaseLayout::Echo), EPlayAction::ShowcaseChoose, true, int32(EShowcaseLayout::Echo));
@@ -426,7 +447,7 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
     {
         Card.Title = TEXT("童年乐园");
         const bool bStarted = Journey->Chapter != EWorkshopChapter::Toys || Journey->NextToyRound > 0;
-        Card.Detail = bEmulatorGaze ? bPointerAim ? TEXT("鼠标瞄准，左键确认") : TEXT("白点停在目标上确认")
+        Card.Detail = bEmulatorGaze ? bPointerAim ? TEXT("鼠标瞄准，左键确认") : TEXT("注视确认 · 鼠标用眼手模式")
             : TEXT("瞄准按 A，或伸手捏取");
         Card.Add(Journey->Chapter == EWorkshopChapter::Complete ? TEXT("查看通关") : bStarted ? TEXT("继续游玩") : TEXT("开始游玩"),
             EPlayAction::ResumeJourney);
@@ -434,6 +455,7 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
         Card.Add(TEXT("自由搭建"), EPlayAction::StartBuilder);
         Card.Add(TEXT("多米诺连锁"), EPlayAction::StartChain);
         Card.Add(TEXT("四项挑战"), EPlayAction::StartTrials);
+        Card.Add(TEXT("遥控赛车"), EPlayAction::StartRace);
         return Card;
     }
 
@@ -445,6 +467,23 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
     case 0:
         Card.Detail = bTrial ? FString::Printf(TEXT("空转后提手收球   %d / %d"),
             Trials.GetProgress(), FWorkshopTrials::YoYoReturns) : TEXT("向下甩出，空转后提手收球");
+        if (!bTrial && HeldToy == 0 && YoYoPracticePage != INDEX_NONE)
+        {
+            const TCHAR* Category = Toys.YoYoTrickCategory(YoYoPracticePage);
+            Card.Title = FString::Printf(TEXT("悠悠球花式 · %s"), Category);
+            const bool bRewind = !Toys.IsYoYoInHand() && !Toys.IsYoYoTrickPlaying()
+                && (YoYoPracticePage == 0 || !Toys.CanTugYoYo());
+            Card.Detail = Toys.IsYoYoTrickPlaying() ? TEXT("示范中，请看手腕和光迹")
+                : bRewind ? TEXT("选择重新绕线，准备下一次甩球") : TEXT("选择花式，观察发力和回收");
+            for (int32 Row = 0; Row < Toys.YoYoTricksPerPage; ++Row)
+            {
+                const int32 Trick = YoYoPracticePage * Toys.YoYoTricksPerPage + Row;
+                Card.Add(Toys.YoYoTrickName(Trick), EPlayAction::PracticeYoYo, !bBusy && Toys.CanStartYoYoTrick(Trick), Trick);
+            }
+            Card.Add(TEXT("下一组"), EPlayAction::YoYoTrickPage);
+            Card.Add(bRewind ? TEXT("重新绕线") : TEXT("返回"), bRewind ? EPlayAction::RewindYoYo : EPlayAction::YoYoTricks);
+            return Card;
+        }
         if (HeldToy == 0 && bEmulatorGaze)
         {
             if (Toys.IsYoYoInHand())
@@ -457,12 +496,18 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
                 if (!bTrial)
                 {
                     Card.Add(TEXT("遛狗"), EPlayAction::Walk, bCanPlay);
+                    Card.Add(TEXT("钟摆"), EPlayAction::SwingYoYo, bCanPlay);
                 }
             }
             else
             {
                 Card.Add(TEXT("等待空转"), EPlayAction::Play, false);
             }
+        }
+        if (!bTrial && HeldToy == 0)
+        {
+            Card.Add(TEXT("花式示范"), EPlayAction::YoYoTricks, !bBusy);
+            Card.Add(TEXT("重新绕线"), EPlayAction::RewindYoYo, !bBusy && !Toys.IsYoYoTrickPlaying() && !Toys.IsYoYoInHand());
         }
         break;
     case 1:
@@ -471,6 +516,10 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
         if (HeldToy == 1 && bEmulatorGaze)
         {
             Card.Add(TEXT("旋转"), EPlayAction::Play, bCanPlay);
+            if (!bTrial)
+            {
+                Card.Add(TEXT("慢捻"), EPlayAction::SlowTop, bCanPlay);
+            }
         }
         break;
     case 2:
@@ -492,6 +541,7 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
                 Card.Add(TEXT("掉头"), EPlayAction::TurnCar, bCanPlay);
                 Card.Add(TEXT("推车"), EPlayAction::Push, bCanPlay);
             }
+            Card.Add(TEXT("前往赛道"), EPlayAction::StartRace, !bBusy);
         }
         break;
     case 3:
@@ -505,7 +555,7 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
         }
         else
         {
-            Card.Detail = TEXT("一手托住，另一手拨动色层");
+            Card.Detail = FString::Printf(TEXT("拨动色层 · %d 步"), Toys.GetCubeMoves());
         }
         if (HeldToy == 3 && bEmulatorGaze)
         {
@@ -530,14 +580,12 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
     }
     else
     {
-        if (Toy == 3 && !bEmulatorGaze)
-        {
-            Card.Add(TEXT("打乱"), EPlayAction::ScrambleCube, !Toys.IsCubeTurning());
-        }
         Card.Add(bEmulatorTableCar ? TEXT("结束") : TEXT("放回桌上"), EPlayAction::PutBack, !bBusy);
-        if (Toy == 3 && bEmulatorGaze)
+        if (Toy == 3)
         {
-            Card.Add(TEXT("打乱"), EPlayAction::ScrambleCube, bCanPlay && !Toys.IsCubeTurning());
+            Card.Add(TEXT("三步练习"), EPlayAction::PracticeCube, !bBusy && !Toys.IsCubeTurning());
+            Card.Add(TEXT("进阶打乱"), EPlayAction::ScrambleCube, !bBusy && !Toys.IsCubeTurning());
+            Card.Add(TEXT("撤销一步"), EPlayAction::UndoCube, !bBusy && Toys.CanUndoCubeTurn());
         }
     }
     return Card;
@@ -545,7 +593,7 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
 
 int32 AWorkshopPawn::FindAimedToy(const UChildlikeToyScene& Toys, double& Depth) const
 {
-    if (bJourneySummary || HeldToy != INDEX_NONE || bEmulatorTableCar || ChainStage != EChainStage::Closed || BuilderPanel != EBuilderPanel::Closed
+    if (bControllingRace || bJourneySummary || HeldToy != INDEX_NONE || bEmulatorTableCar || ChainStage != EChainStage::Closed || BuilderPanel != EBuilderPanel::Closed
         || Trials.Phase == EPhase::Cleared || Trials.Phase == EPhase::Results)
     {
         return INDEX_NONE;
@@ -579,7 +627,7 @@ int32 AWorkshopPawn::FindAimedToy(const UChildlikeToyScene& Toys, double& Depth)
 AWorkshopPawn::EPlayAction AWorkshopPawn::GetPrimaryToyAction(const UChildlikeToyScene& Toys) const
 {
 #if PLATFORM_ANDROID
-    if (bEmulatorGaze && HandMovements.IsEmpty())
+    if (bEmulatorGaze && HandMovements.IsEmpty() && !Toys.IsYoYoTrickPlaying() && YoYoPracticePage == INDEX_NONE)
     {
         if (ChainStage == EChainStage::Ready || (ChainStage == EChainStage::Closed && HeldToy == 2)
             || bEmulatorTableCar || (Trials.Phase == EPhase::Playing && Trials.GetToy() == 2 && !Trials.DidMiss()))
@@ -631,58 +679,86 @@ void AWorkshopPawn::UpdateInteractionAim()
 {
     InteractionDirection = Camera->GetForwardVector();
     const bool bWasPointer = bPointerAim;
+    const bool bWasScreenPointer = bScreenPointerActive;
     bPointerAim = false;
+    bScreenPointerActive = false;
 #if PLATFORM_ANDROID
     if (bEmulatorGaze)
     {
+        const FHand* Hand = Hands[1].bTracked ? &Hands[1] : Hands[0].bTracked ? &Hands[0] : nullptr;
+        const FVector Eye = Camera->GetComponentLocation();
+        const FVector Pointer = Hand ? Hand->Pinch
+            : EmulatorAimSource && EmulatorAimSource->IsTracked() ? EmulatorAimSource->GetComponentLocation() : Eye;
+        const FVector Offset = Pointer - Eye;
+        const FVector PicoAim = Offset.GetSafeNormal();
+        const bool bHasPicoAim = Offset.SizeSquared() > FMath::Square(12.0) && (PicoAim | InteractionDirection) > 0.40;
         if (const APlayerController* Player = Cast<APlayerController>(GetController()))
         {
             float X, Y;
-            if (Player->GetMousePosition(X, Y))
+            const bool bHasMouse = Player->GetMousePosition(X, Y);
+            if (bHasMouse)
             {
                 const FVector2D Position(X, Y);
-                if (!Position.Equals(LastViewportPointer, 0.7) && !LastViewportPointer.IsNearlyZero())
+                if (LastViewportPointer.IsSet() && !Position.Equals(LastViewportPointer.GetValue(), 0.7))
                 {
-                    EmulatorPointer = Position;
-                    bViewportPointerSeen = true;
+                    RecordScreenPointer(Position);
                 }
                 LastViewportPointer = Position;
             }
-            if (bViewportPointerSeen)
+            else
+            {
+                LastViewportPointer.Reset();
+            }
+            const double IdleSeconds = GetWorld()->GetTimeSeconds() - ScreenPointerMovedAt;
+            const bool bUseScreen = ScreenPointerMovedAt >= 0.0
+                && (IdleSeconds < 2.0 || (bHasMouse && !bHasPicoAim));
+            if (bUseScreen)
             {
                 FVector Origin, Direction;
                 if (Player->DeprojectScreenPositionToWorld(EmulatorPointer.X, EmulatorPointer.Y, Origin, Direction))
                 {
                     InteractionDirection = Direction;
-                    bPointerAim = true;
+                    bPointerAim = bScreenPointerActive = true;
                 }
             }
         }
-        if (!bPointerAim)
+        if (!bPointerAim && bHasPicoAim)
         {
-            const FHand* PointingHand = Hands[1].bTracked ? &Hands[1] : Hands[0].bTracked ? &Hands[0] : nullptr;
-            const FVector Eye = Camera->GetComponentLocation();
-            const FVector Pointer = PointingHand ? PointingHand->Pinch
-                : EmulatorAimSource && EmulatorAimSource->IsTracked() ? EmulatorAimSource->GetComponentLocation() : Eye;
-            const FVector ThroughPointer = Pointer - Eye;
-            if (ThroughPointer.SizeSquared() > FMath::Square(12.0))
-            {
-                const FVector Direction = ThroughPointer.GetSafeNormal();
-                if ((Direction | InteractionDirection) > 0.40)
-                {
-                    InteractionDirection = Direction;
-                    bPointerAim = true;
-                }
-            }
+            InteractionDirection = PicoAim;
+            bPointerAim = true;
         }
     }
 #endif
-    if (bPointerAim && !bWasPointer)
+    if (bPointerAim != bWasPointer || bScreenPointerActive != bWasScreenPointer)
     {
         DwellSeconds = 0.0f;
         UE_LOG(LogTemp, Display, TEXT("CHILDLIKE EMULATOR POINTER SOURCE %s"),
-            bViewportPointerSeen ? TEXT("SCREEN") : TEXT("PICO AIM"));
+            bScreenPointerActive ? TEXT("SCREEN") : bPointerAim ? TEXT("PICO AIM") : TEXT("HEAD"));
     }
+}
+
+AWorkshopPawn::EPlayCardLayout AWorkshopPawn::GetPlayCardLayout(const UChildlikeToyScene& Toys, double Now) const
+{
+    const bool bShowcase = BuilderPanel == EBuilderPanel::Showcase;
+    const EShowcaseStage Stage = Toys.GetShowcaseStage();
+    const bool bShowcasePlaying = bShowcase && (Stage == EShowcaseStage::Rolling
+        || Stage == EShowcaseStage::Tumbling || Stage == EShowcaseStage::AcrossDoor);
+    const bool bWatching = bShowcasePlaying || ChainStage == EChainStage::Tumbling
+        || (BuilderPanel == EBuilderPanel::Testing && BuildRunStartedAt >= 0.0);
+    if (bWatching)
+    {
+        return Now < PlaybackMenuUntil ? EPlayCardLayout::PlaybackPanel : EPlayCardLayout::PlaybackTab;
+    }
+    const bool bShowcaseResult = bShowcase && (Stage == EShowcaseStage::Rung || Stage == EShowcaseStage::Stalled);
+    return bShowcaseResult || Toys.IsRaceOpen() || ChainStage == EChainStage::Rung || ChainStage == EChainStage::Missed
+        || BuilderPanel == EBuilderPanel::TestResults ? EPlayCardLayout::PlaybackPanel : EPlayCardLayout::Standard;
+}
+
+void AWorkshopPawn::CollapsePlaybackMenu()
+{
+    PlaybackMenuUntil = 0.0;
+    bShowcaseCameraMenu = bShowcaseRooms = false;
+    HidePlayCard();
 }
 
 void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
@@ -702,9 +778,6 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
     }
     AimedActionToy = Toy;
     bOverCardControl = false;
-    double BarWidth = 0.0;
-    double BarCenter = 0.0;
-    double BarHeight = 0.0;
     bool bBusy = false;
 #if PLATFORM_ANDROID
     bBusy = !HandMovements.IsEmpty();
@@ -756,32 +829,54 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
             ShowWorldAction(Primary, Face, 10 + Active, Center, MoveTemp(Text));
         }
     }
-    if (!bSimulatingHands || bEmulatorGaze)
+    if (!bSimulatingHands || bEmulatorGaze || bControllingRace)
     {
+        const double Now = GetWorld()->GetTimeSeconds();
+        const EPlayCardLayout Layout = GetPlayCardLayout(Toys, Now);
+        const bool bLayoutChanged = Layout != PlayCardLayout;
+        const bool bTab = Layout == EPlayCardLayout::PlaybackTab;
+        const bool bAtEdge = Layout != EPlayCardLayout::Standard;
+        if (bLayoutChanged && bTab)
+        {
+            CollapsePlaybackMenu();
+        }
+        if (!bAtEdge)
+        {
+            PlaybackMenuUntil = 0.0;
+        }
+        PlayCardLayout = Layout;
+
         const bool bKeepCardAboveTable = BuilderPanel != EBuilderPanel::Closed || ChainStage != EChainStage::Closed;
         const bool bShowcase = BuilderPanel == EBuilderPanel::Showcase;
-        const bool bFollowViewPitch = bShowcase || BuilderPanel == EBuilderPanel::TestResults;
+        const bool bFollowViewPitch = bShowcase || bControllingRace;
         const FRotator Angles = View.Rotator();
-        const FQuat CardView = bFollowViewPitch ? FRotator(FMath::Clamp(Angles.Pitch, -47.0, 15.0), Angles.Yaw, 0).Quaternion()
+        // Follow the cinematic view without following a user's head turn toward the tab.
+        const bool bTrackPlaybackView = bAtEdge && !bPointerAim && bShowcase && IsFollowingShowcase() && FollowRoom != INDEX_NONE;
+        const FQuat CardView = bTrackPlaybackView ? FRotator(ViewPitch + FollowHeadPitch, FollowYaw, 0).Quaternion()
+            : bAtEdge ? FRotator(Angles.Pitch, Angles.Yaw, 0).Quaternion()
+            : bFollowViewPitch ? FRotator(FMath::Clamp(Angles.Pitch, -47.0, 15.0), Angles.Yaw, 0).Quaternion()
             : bKeepCardAboveTable ? FRotator(0, Angles.Yaw, 0).Quaternion() : View.GetRotation();
         const FVector CardLocation = PlayCard->GetComponentLocation();
         const double PreviousScale = PlayCard->GetComponentScale().X;
         const FVector Offset = CardView.UnrotateVector(CardLocation - Eye);
-        const double UpperEdge = bFollowViewPitch ? 0.30 : 0.47;
-        const FVector PreviousExtent = CardHalfExtent(PlayCard->GetComponentQuat()) * PreviousScale;
+        const double UpperEdge = bAtEdge ? 0.49 : bFollowViewPitch ? 0.30 : 0.47;
+        const FVector PreviousExtent = CardHalfExtent(PlayCard->GetComponentQuat(), bTab) * PreviousScale;
         const bool bBlocked = RoomViewBounds.IsValid
             && (!RoomViewBounds.IsInsideOrOn(CardLocation - PreviousExtent) || !RoomViewBounds.IsInsideOrOn(CardLocation + PreviousExtent));
-        if (!bPlayCardVisible || bBlocked || Offset.X < 42.0 * PreviousScale || Offset.X > 126.0 || FMath::Abs(Offset.Y) > Offset.X * 0.64
+        if (!bPlayCardVisible || bLayoutChanged || (bAtEdge && bPointerAim) || bTrackPlaybackView || bBlocked
+            || Offset.X < 42.0 * PreviousScale || Offset.X > 126.0 || FMath::Abs(Offset.Y) > Offset.X * 0.64
             || Offset.Z > Offset.X * UpperEdge || Offset.Z < -Offset.X * 0.36)
         {
-            const FVector CardOffset(bFollowViewPitch ? 70.0 : 74.0, 0,
+            const FVector CardOffset = bAtEdge ? FVector(74.0, 32.0, bTab ? 23.0 : 16.0)
+                : FVector(bFollowViewPitch ? 70.0 : 74.0, 0,
                 bFollowViewPitch ? 13.0 : bKeepCardAboveTable ? 6.5 : 17.0);
             const FVector Delta = CardView.RotateVector(CardOffset);
             const FQuat Rotation = FRotationMatrix::MakeFromXZ(-CardView.GetForwardVector(), FVector::UpVector).ToQuat();
+            const double LayoutScale = bAtEdge ? 0.66 : 1.0;
             double Scale = 1.0;
             if (RoomViewBounds.IsValid)
             {
-                const FVector Extent = CardHalfExtent(Rotation);
+                const FVector Extent = CardHalfExtent(Rotation, bTab) * LayoutScale;
                 for (int32 Axis = 0; Axis < 3; ++Axis)
                 {
                     if (const double Far = Delta[Axis] + Extent[Axis]; Far > 0.0)
@@ -795,12 +890,33 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
                 }
                 Scale = FMath::Max(0.25, Scale);
             }
-            PlayCard->SetWorldTransform(FTransform(Rotation, Eye + Delta * Scale, FVector(Scale)));
+            PlayCard->SetWorldTransform(FTransform(Rotation, Eye + Delta * Scale, FVector(Scale * LayoutScale)));
             PlayCard->SetHiddenInGame(false, true);
             bPlayCardVisible = true;
         }
 
-        const FPlayCardContent Card = DescribePlayCard(Toys, bBusy);
+        FPlayCardContent Card;
+        if (bTab)
+        {
+            const int32 ArmedRoom = bShowcase ? Toys.GetShowcaseArmedRoom() : INDEX_NONE;
+            if (ArmedRoom != INDEX_NONE)
+            {
+                Card.Add(TEXT("放行"), EPlayAction::ShowcaseRelease, true, ArmedRoom);
+            }
+            Card.Add(TEXT("菜单"), EPlayAction::TogglePlaybackMenu);
+        }
+        else
+        {
+            Card = DescribePlayCard(Toys, bBusy);
+            if (bAtEdge && Now < PlaybackMenuUntil && Card.Choices.Num() < UE_ARRAY_COUNT(CardButtons))
+            {
+                Card.Add(TEXT("收起"), EPlayAction::TogglePlaybackMenu);
+            }
+        }
+        CardBackground->SetHiddenInGame(bTab);
+        CardAccent->SetHiddenInGame(bTab);
+        CardTitle->SetHiddenInGame(bTab);
+        CardDetail->SetHiddenInGame(bTab);
         SetCaption(*CardTitle, Card.Title);
         SetCaption(*CardDetail, Card.Detail);
         CardTitle->SetTextRenderColor(bJourneySummary || BuilderPanel == EBuilderPanel::TestResults
@@ -832,7 +948,7 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
             const bool bBottom = Index >= TopCount;
             const int32 RowIndex = bBottom ? Index - TopCount : Index;
             const int32 PerRow = bBottom ? Count - TopCount : TopCount;
-            const double ButtonWidth = PerRow >= 4 ? 13.6 : PerRow == 3 ? 15.45 : PerRow == 2 ? 19.0 : 23.0;
+            const double ButtonWidth = bTab ? 12.0 : PerRow >= 4 ? 13.6 : PerRow == 3 ? 15.45 : PerRow == 2 ? 19.0 : 23.0;
             const double Y = (0.5 * (PerRow - 1) - RowIndex) * (ButtonWidth + 1.1);
             const double Z = bBottom ? -7.6 : 0.4;
             const bool bHit = PanelDepth > 38.0 * Panel.GetScale3D().X && FMath::Abs(Point.Y - Y) <= ButtonWidth * 0.5
@@ -867,10 +983,11 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
                 }
                 AimedAction = Choice.bEnabled ? Choice.Action : EPlayAction::None;
                 bOverCardControl = true;
-                BarWidth = ButtonWidth - 2.1;
-                BarCenter = Y;
-                BarHeight = Z - 2.85;
             }
+        }
+        if (bAtEdge && !bTab && bOverCardControl && Now < PlaybackMenuUntil)
+        {
+            PlaybackMenuUntil = Now + PlaybackMenuTimeout;
         }
     }
 
@@ -924,21 +1041,7 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
     {
         DwellSeconds += FMath::Min(Dt, 0.12f);
     }
-    const float Progress = bCanDwell
-        ? FMath::Clamp(DwellSeconds / HoldTime, 0.0f, 1.0f) : 0.0f;
-    ToyLabelProgress->SetHiddenInGame(!bShowLabel || Progress <= 0.0f);
-    CardProgress->SetHiddenInGame(!bOverCardControl || Progress <= 0.0f);
-    if (Progress > 0.0f && bOverCardControl)
-    {
-        CardProgress->SetRelativeLocation(FVector(0.59, BarCenter + BarWidth * (1.0 - Progress) * 0.5, BarHeight));
-        CardProgress->SetRelativeScale3D(FVector(0.003, BarWidth * Progress / 100.0, 0.005));
-    }
-    else if (Progress > 0.0f && bShowLabel)
-    {
-        ToyLabelProgress->SetRelativeLocation(FVector(-0.2, 17.0 * (1.0 - Progress), -3.65));
-        ToyLabelProgress->SetRelativeScale3D(FVector(0.008, 0.34 * Progress, 0.004));
-    }
-    if (Progress >= 1.0f)
+    if (bCanDwell && DwellSeconds >= HoldTime)
     {
         ConfirmPlayCard(Toys);
     }
@@ -964,7 +1067,11 @@ bool AWorkshopPawn::ConfirmPlayCard(UChildlikeToyScene& Toys)
     }
     if (AimedAction == EPlayAction::None)
     {
-        return bOverCardControl;
+        if (bOverCardControl || bPointerAim || GetPlayCardLayout(Toys, GetWorld()->GetTimeSeconds()) != EPlayCardLayout::PlaybackTab)
+        {
+            return bOverCardControl;
+        }
+        AimedAction = EPlayAction::TogglePlaybackMenu;
     }
     const double Now = GetWorld()->GetTimeSeconds();
     if (Now - LastConfirmTime >= 0.22)
@@ -977,6 +1084,7 @@ bool AWorkshopPawn::ConfirmPlayCard(UChildlikeToyScene& Toys)
         const EPlayAction Action = AimedAction;
         const int32 Toy = AimedActionToy;
         AimedAction = EPlayAction::None;
+        StartConfirmEffect();
         ActivatePlayAction(Toys, Action, Toy);
     }
     return true;
@@ -1017,6 +1125,11 @@ void AWorkshopPawn::MoveTrial(UChildlikeToyScene& Toys, bool bRetry)
 
 void AWorkshopPawn::ActivatePlayAction(UChildlikeToyScene& Toys, EPlayAction Action, int32 Toy)
 {
+    if (Action >= EPlayAction::StartRace && Action <= EPlayAction::LeaveRace)
+    {
+        ActivateRaceAction(Toys, Action, Toy);
+        return;
+    }
     if (Action >= EPlayAction::StartBuilder)
     {
         ActivateBuilderAction(Toys, Action, Toy);
@@ -1024,6 +1137,16 @@ void AWorkshopPawn::ActivatePlayAction(UChildlikeToyScene& Toys, EPlayAction Act
     }
     switch (Action)
     {
+    case EPlayAction::TogglePlaybackMenu:
+        if (GetWorld()->GetTimeSeconds() < PlaybackMenuUntil)
+        {
+            CollapsePlaybackMenu();
+        }
+        else
+        {
+            PlaybackMenuUntil = GetWorld()->GetTimeSeconds() + PlaybackMenuTimeout;
+        }
+        break;
     case EPlayAction::ResumeJourney: ResumeJourney(Toys); break;
     case EPlayAction::RestartJourney:
         Journey->Chapter = EWorkshopChapter::Toys;
@@ -1065,6 +1188,17 @@ void AWorkshopPawn::ActivatePlayAction(UChildlikeToyScene& Toys, EPlayAction Act
         Trials.Leave(Toys);
         break;
     case EPlayAction::ScrambleCube: Toys.ScrambleCube(); break;
+    case EPlayAction::PracticeCube: Toys.ScrambleCube(3); break;
+    case EPlayAction::UndoCube: Toys.UndoCubeTurn(); break;
+    case EPlayAction::YoYoTricks: YoYoPracticePage = YoYoPracticePage == INDEX_NONE ? 0 : INDEX_NONE; break;
+    case EPlayAction::YoYoTrickPage: YoYoPracticePage = (YoYoPracticePage + 1) % Toys.YoYoTrickPages; break;
+    case EPlayAction::PracticeYoYo: Toys.StartYoYoTrick(Toy); break;
+    case EPlayAction::RewindYoYo:
+        if (HeldToy == 0)
+        {
+            Toys.Grab(0, YoYoGrip());
+        }
+        break;
     case EPlayAction::StartChain:
         ChainLayout = 0;
         bPlayCardVisible = false;
@@ -1094,6 +1228,8 @@ void AWorkshopPawn::ActivatePlayAction(UChildlikeToyScene& Toys, EPlayAction Act
         PlayHeldToyFromGaze(Toys, 1);
         break;
     case EPlayAction::Reverse: PlayHeldToyFromGaze(Toys, -1); break;
+    case EPlayAction::SlowTop: PlayHeldToyFromGaze(Toys, 2); break;
+    case EPlayAction::SwingYoYo: SwingSleepingYoYo(Toys); break;
     case EPlayAction::Walk:
         BeginEmulatorHandMotion();
         SimulateAlternateMotion(Toys);

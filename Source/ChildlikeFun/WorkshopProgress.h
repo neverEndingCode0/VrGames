@@ -24,6 +24,15 @@ public:
 
     UPROPERTY(SaveGame)
     float HouseSeconds = 0.0f;
+
+    UPROPERTY(SaveGame)
+    uint8 PreferredShowcaseCamera = 0;
+
+    UPROPERTY(SaveGame)
+    int32 BestManualRaceMilliseconds = 0;
+
+    UPROPERTY(SaveGame)
+    int32 BestAssistedRaceMilliseconds = 0;
 };
 
 USTRUCT()

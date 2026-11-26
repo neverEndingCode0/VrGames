@@ -31,9 +31,11 @@
 
 #if WITH_EDITOR
 #include "Editor.h"
+#include "Engine/GameViewportClient.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/Paths.h"
 #include "PlayInEditorDataTypes.h"
+#include "WorkshopProgress.h"
 #endif
 
 namespace
@@ -75,8 +77,10 @@ AWorkshopPawn::AWorkshopPawn()
 {
     PrimaryActorTick.bCanEverTick = true;
     SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("TrackingOrigin")));
+    ViewRig = CreateDefaultSubobject<USceneComponent>(TEXT("ViewRig"));
+    ViewRig->SetupAttachment(GetRootComponent());
     Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Head"));
-    Camera->SetupAttachment(GetRootComponent());
+    Camera->SetupAttachment(ViewRig);
     Camera->bUsePawnControlRotation = false;
     Camera->SetFieldOfView(82.0f);
 
@@ -130,12 +134,6 @@ void AWorkshopPawn::CreateToyLabel()
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Surface(TEXT("/Game/Materials/InterfaceSurface.InterfaceSurface"));
     ToyLabelPlate->SetStaticMesh(Cube.Object);
     ToyLabelPlate->SetMaterial(0, Surface.Object);
-    ToyLabelProgress = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("ToyNameProgress"));
-    ToyLabelProgress->SetupAttachment(ToyLabel);
-    ToyLabelProgress->SetStaticMesh(Cube.Object);
-    ToyLabelProgress->SetMaterial(0, Surface.Object);
-    ToyLabelProgress->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    ToyLabelProgress->SetCastShadow(false);
     CreatePlayCard(Cube.Object, Surface.Object);
     ToyLabel->SetHiddenInGame(true, true);
 }
@@ -155,6 +153,17 @@ void AWorkshopPawn::CreateGazeDot()
         Part->SetCastShadow(false);
         Part->SetHiddenInGame(true);
     }
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(ConfirmSparks); ++Index)
+    {
+        auto* Spark = CreateDefaultSubobject<UStaticMeshComponent>(FName(*FString::Printf(TEXT("ConfirmSpark%d"), Index)));
+        Spark->SetupAttachment(Camera);
+        Spark->SetStaticMesh(Sphere.Object);
+        Spark->SetMaterial(0, Surface.Object);
+        Spark->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Spark->SetCastShadow(false);
+        Spark->SetHiddenInGame(true);
+        ConfirmSparks[Index] = Spark;
+    }
     PlaceGazeDot(208.0, false);
 }
 
@@ -170,6 +179,42 @@ void AWorkshopPawn::PlaceGazeDot(double Distance, bool bFocused)
     GazeDotOutline->SetRelativeLocation(LocalRay * Distance);
     GazeDotOutline->SetRelativeRotation(LocalRay.Rotation());
     GazeDotOutline->SetRelativeScale3D(FVector(0.002, 0.016 * Scale, 0.016 * Scale));
+}
+
+void AWorkshopPawn::StartConfirmEffect()
+{
+    ConfirmEffectStartedAt = GetWorld()->GetTimeSeconds();
+    ConfirmEffectOrigin = GazeDot->GetComponentLocation();
+    ConfirmEffectFacing = FRotationMatrix::MakeFromXZ(InteractionDirection, Camera->GetUpVector()).ToQuat();
+    UpdateConfirmEffect();
+}
+
+void AWorkshopPawn::UpdateConfirmEffect()
+{
+    if (ConfirmEffectStartedAt < 0.0)
+    {
+        return;
+    }
+    const double Age = (GetWorld()->GetTimeSeconds() - ConfirmEffectStartedAt) / 0.31;
+    const bool bVisible = Age < 1.0;
+    const double Radius = FMath::Lerp(0.46, 3.7, FMath::InterpEaseOut(0.0, 1.0, FMath::Min(Age, 1.0), 2.5));
+    const double Scale = 1.0 - FMath::Min(Age, 1.0);
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(ConfirmSparks); ++Index)
+    {
+        UStaticMeshComponent* Spark = ConfirmSparks[Index];
+        Spark->SetHiddenInGame(!bVisible);
+        if (bVisible)
+        {
+            const double Angle = Index * 2.0 * UE_PI / UE_ARRAY_COUNT(ConfirmSparks);
+            const FQuat Facing = ConfirmEffectFacing * FQuat(FVector::ForwardVector, Angle);
+            Spark->SetWorldLocationAndRotation(ConfirmEffectOrigin + Facing.GetRightVector() * Radius, Facing);
+            Spark->SetWorldScale3D(FVector(0.002, 0.015, 0.005) * Scale);
+        }
+    }
+    if (!bVisible)
+    {
+        ConfirmEffectStartedAt = -1.0;
+    }
 }
 
 bool AWorkshopPawn::GetControllerGripPose(int32 Index, FTransform& Pose, bool* bPlaceholder) const
@@ -393,6 +438,21 @@ void AWorkshopPawn::UpdateSpatialToys(UChildlikeToyScene& Toys, float Dt)
                 const FVector Offset = Anchor.GetLocation() - Right.Pose.GetLocation();
                 Toys.MoveGrip(0, Anchor, Right.LinearVelocity + FVector::CrossProduct(Right.AngularVelocity, Offset));
             }
+            if (Toys.IsYoYoTrickPlaying() && ControllerHands[1])
+            {
+#if PLATFORM_ANDROID
+                if (HandModels[1])
+                {
+                    HandModels[1]->SetHiddenInGame(true);
+                }
+#endif
+                FTransform Demonstration = Toys.GetYoYoTrickGrip();
+                Demonstration.AddToTranslation(-Demonstration.GetRotation().RotateVector(PinchOffset(1)));
+                ControllerHands[1]->SetWorldTransform(Demonstration);
+                ControllerHands[1]->SetHiddenInGame(false);
+                ControllerHands[1]->SetMeshSectionVisible(1, !bHoldingYoYoSpool);
+                ControllerHands[1]->SetMeshSectionVisible(2, bHoldingYoYoSpool);
+            }
         }
         else if (HeldToy == 1)
         {
@@ -405,6 +465,11 @@ void AWorkshopPawn::UpdateSpatialToys(UChildlikeToyScene& Toys, float Dt)
         if (HeldToy == 3)
         {
             UpdateHeldCube(Toys, Dt);
+            if (LastHeardCubeMove != Toys.GetCubeMoves())
+            {
+                LastHeardCubeMove = Toys.GetCubeMoves();
+                PlayFeedback(Toys.IsCubeSolved() ? EFeedback::Clear : EFeedback::Touch, Toys.GetToyCenter(3));
+            }
         }
     }
 
@@ -435,7 +500,15 @@ void AWorkshopPawn::ConfigureSimulatorInput()
 
 void AWorkshopPawn::SetXRMode(bool bEnabled)
 {
+    if (bControllingRace)
+    {
+        LeaveRaceShortcut();
+    }
     bUsingXR = bEnabled;
+    LastViewportPointer.Reset();
+    ScreenPointerMovedAt = -1.0;
+    bPointerAim = bScreenPointerActive = false;
+    ViewRig->SetRelativeTransform(FTransform::Identity);
     Camera->bLockToHmd = bUsingXR;
     GazeDot->SetHiddenInGame(!bUsingXR);
     GazeDotOutline->SetHiddenInGame(!bUsingXR);
@@ -505,6 +578,7 @@ void AWorkshopPawn::SelectToy(int32 Index)
 void AWorkshopPawn::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    UpdateConfirmEffect();
     const bool bXREnabled = UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayEnabled();
     if (bUsingXR != bXREnabled)
     {
@@ -513,6 +587,27 @@ void AWorkshopPawn::Tick(float DeltaSeconds)
     UChildlikeToyScene* Toys = ToysFor(this);
     if (!Toys)
     {
+        return;
+    }
+    if (bControllingRace)
+    {
+        ApplyViewPitch();
+        if (bUsingXR)
+        {
+            ReadHands();
+            UpdateGripMotion(0, DeltaSeconds);
+            UpdateGripMotion(1, DeltaSeconds);
+        }
+        UpdateRace(*Toys, DeltaSeconds);
+        if (bUsingXR)
+        {
+            UpdatePlayCard(*Toys, DeltaSeconds);
+            if (!bEmulatorGaze && Hands[1].bTracked && Hands[1].bPinching && !bRightHandWasPinching)
+            {
+                ConfirmPlayCard(*Toys);
+            }
+            bRightHandWasPinching = Hands[1].bPinching;
+        }
         return;
     }
     if (bUsingXR)
@@ -562,6 +657,8 @@ void AWorkshopPawn::SetupPlayerInputComponent(UInputComponent* Input)
     Input->BindKey(EKeys::R, IE_Pressed, this, &AWorkshopPawn::ResetToy);
     Input->BindKey(EKeys::Tab, IE_Pressed, this, &AWorkshopPawn::NextCubeFace);
     Input->BindKey(EKeys::E, IE_Pressed, this, &AWorkshopPawn::ConfirmOrGrab);
+    Input->BindKey(EKeys::V, IE_Pressed, this, &AWorkshopPawn::ToggleRaceShortcut);
+    Input->BindKey(EKeys::Escape, IE_Pressed, this, &AWorkshopPawn::LeaveRaceShortcut);
 
     Input->BindKey(EKeys::F, IE_Pressed, this, &AWorkshopPawn::Scramble);
     UEnhancedInputComponent* Enhanced = CastChecked<UEnhancedInputComponent>(Input);
@@ -574,7 +671,15 @@ void AWorkshopPawn::SetupPlayerInputComponent(UInputComponent* Input)
     const UInputAction* LeftPinch = LoadAction(TEXT("LeftPinch"));
     Enhanced->BindAction(LoadAction(TEXT("GrabToy")), ETriggerEvent::Started, this, &AWorkshopPawn::ConfirmOrGrab);
     Enhanced->BindAction(Play, ETriggerEvent::Started, this, &AWorkshopPawn::PressPrimaryInput);
+    Enhanced->BindAction(Play, ETriggerEvent::Triggered, this, &AWorkshopPawn::ReadRaceThrottle);
     Enhanced->BindAction(Play, ETriggerEvent::Completed, this, &AWorkshopPawn::ReleasePrimaryInput);
+    Enhanced->BindAction(Play, ETriggerEvent::Canceled, this, &AWorkshopPawn::ReleasePrimaryInput);
+    if (const UInputAction* RaceSteer = LoadAction(TEXT("RaceSteer")))
+    {
+        Enhanced->BindAction(RaceSteer, ETriggerEvent::Triggered, this, &AWorkshopPawn::ReadRaceStick);
+        Enhanced->BindAction(RaceSteer, ETriggerEvent::Completed, this, &AWorkshopPawn::ReadRaceStick);
+        Enhanced->BindAction(RaceSteer, ETriggerEvent::Canceled, this, &AWorkshopPawn::ReadRaceStick);
+    }
     Enhanced->BindAction(LeftPinch, ETriggerEvent::Started, this, &AWorkshopPawn::PinchLeft);
     Enhanced->BindAction(LeftPinch, ETriggerEvent::Completed, this, &AWorkshopPawn::ReleaseLeftPinch);
     Enhanced->BindAction(LeftPinch, ETriggerEvent::Canceled, this, &AWorkshopPawn::ReleaseLeftPinch);
@@ -596,6 +701,11 @@ void AWorkshopPawn::PressPrimaryInput()
     {
         ClickInEmulator();
     }
+    else if (bControllingRace)
+    {
+        bRaceTriggerHeld = true;
+        RaceTrigger = 1.0f;
+    }
     else
     {
         PressAction();
@@ -604,7 +714,12 @@ void AWorkshopPawn::PressPrimaryInput()
 
 void AWorkshopPawn::ReleasePrimaryInput()
 {
-    if (!bUsingXR || !bEmulatorGaze)
+    if (bControllingRace)
+    {
+        bRaceTriggerHeld = false;
+        RaceTrigger = 0.0f;
+    }
+    else if (!bUsingXR || !bEmulatorGaze)
     {
         ReleaseAction();
     }
@@ -696,8 +811,8 @@ void AWorkshopPawn::ClickEmulatorMouse()
             float X, Y;
             if (Player->GetMousePosition(X, Y))
             {
-                LastViewportPointer = EmulatorPointer = FVector2D(X, Y);
-                bViewportPointerSeen = true;
+                RecordScreenPointer(FVector2D(X, Y));
+                LastViewportPointer = EmulatorPointer;
             }
         }
         ClickInEmulator();
@@ -708,10 +823,15 @@ void AWorkshopPawn::ClickEmulatorTouch(ETouchIndex::Type Finger, FVector Locatio
 {
     if (bEmulatorGaze && Finger == ETouchIndex::Touch1)
     {
-        EmulatorPointer = FVector2D(Location);
-        bViewportPointerSeen = true;
+        RecordScreenPointer(FVector2D(Location));
         ClickInEmulator();
     }
+}
+
+void AWorkshopPawn::RecordScreenPointer(FVector2D Position)
+{
+    EmulatorPointer = Position;
+    ScreenPointerMovedAt = GetWorld()->GetTimeSeconds();
 }
 
 void AWorkshopPawn::GrabToy(UChildlikeToyScene& Toys, int32 Toy, bool bUsingHand)
@@ -725,6 +845,7 @@ void AWorkshopPawn::GrabToy(UChildlikeToyScene& Toys, int32 Toy, bool bUsingHand
     if (Toy == 3)
     {
         CubeFace = Trials.Phase == FWorkshopTrials::EPhase::Playing ? FWorkshopTrials::CubeSecondFace : 4;
+        LastHeardCubeMove = Toys.GetCubeMoves();
     }
     Toys.Grab(Toy, Toy == 0 ? YoYoGrip() : Grips[1].Pose);
     PlayFeedback(EFeedback::Touch, Toys.GetToyCenter(Toy));
@@ -740,7 +861,7 @@ void AWorkshopPawn::UpdateHandPickup(UChildlikeToyScene& Toys)
     if (bEmulatorGaze)
     {
         const bool bPinching = Hands[1].bPinching || Hands[0].bPinching;
-        if (bPinching && !bRightHandWasPinching && !bViewportPointerSeen)
+        if (bPinching && !bRightHandWasPinching && !bScreenPointerActive)
         {
             ClickInEmulator();
         }
@@ -779,7 +900,7 @@ void AWorkshopPawn::UpdateHandPickup(UChildlikeToyScene& Toys)
         {
             GrabToy(Toys, Touched, true);
         }
-        else if (HeldToy == 0 && bHeldByHand && Toys.CatchYoYoSpool())
+        else if (HeldToy == 0 && bHeldByHand && AimedAction == EPlayAction::None && Toys.CatchYoYoSpool())
         {
             // The closing hand also serves as the catch at the end of a return.
         }
@@ -846,6 +967,7 @@ void AWorkshopPawn::ReleaseHeldToy(UChildlikeToyScene& Toys, bool bUseMomentum)
 #endif
     UE_LOG(LogTemp, Display, TEXT("CHILDLIKE RELEASE %s"), ToyNames[HeldToy]);
     HeldToy = INDEX_NONE;
+    YoYoPracticePage = INDEX_NONE;
     bHeldByHand = false;
     bActionHeld = bDraggingCube = bSweepingCube = bTopFingerGrip = bHoldingYoYoSpool = false;
     TopFingerRoll = TopFingerSpin = 0.0;
@@ -929,6 +1051,11 @@ void AWorkshopPawn::ResetToy()
 {
     if (UChildlikeToyScene* Toys = ToysFor(this))
     {
+        if (bControllingRace)
+        {
+            ActivateRaceAction(*Toys, EPlayAction::RaceReset, INDEX_NONE);
+            return;
+        }
         if (bShowcaseCameraMenu)
         {
             bShowcaseCameraMenu = false;
@@ -1021,6 +1148,29 @@ void AWorkshopHUD::BeginPlay()
     ChineseFont = LoadObject<UFont>(nullptr, TEXT("/Game/Fonts/WorkshopChinese.WorkshopChinese"));
 }
 
+void AWorkshopPawn::ToggleRaceShortcut()
+{
+    if (UChildlikeToyScene* Toys = ToysFor(this))
+    {
+        if (bControllingRace)
+        {
+            ExitRace(*Toys);
+        }
+        else
+        {
+            EnterRace(*Toys);
+        }
+    }
+}
+
+void AWorkshopPawn::LeaveRaceShortcut()
+{
+    if (UChildlikeToyScene* Toys = ToysFor(this))
+    {
+        ExitRace(*Toys);
+    }
+}
+
 void AWorkshopHUD::DrawHUD()
 {
     Super::DrawHUD();
@@ -1042,6 +1192,17 @@ void AWorkshopHUD::DrawHUD()
     const FLinearColor Dark(0.015f, 0.026f, 0.029f, 0.88f);
     UFont* Font = ChineseFont ? ChineseFont.Get() : GEngine->GetMediumFont();
     const float TextScale = ChineseFont ? Scale * 0.34f : Scale;
+    if (Toys->IsRaceOpen())
+    {
+        DrawRect(Dark, Left, Top, 554 * Scale, 72 * Scale);
+        DrawText(Toys->IsRaceFinished() ? TEXT("遥控赛车 · 计时完成") : TEXT("遥控赛车"),
+            Cream, Left + 12 * Scale, Top + 5 * Scale, Font, TextScale);
+        DrawText(Pawn->RaceTimeCaption(*Toys),
+            Copper, Left + 12 * Scale, Top + 25 * Scale, Font, TextScale);
+        DrawText(TEXT("W/S 油门或倒车   A/D 转向   R 重摆   V 返回"),
+            Muted, Left + 12 * Scale, Top + 46 * Scale, Font, TextScale * 0.88f);
+        return;
+    }
     const float Tabs[] = {116, 173, 126, 126};
     float TabX = Left;
     for (int32 Index = 0; Index < 4; ++Index)
@@ -1061,7 +1222,7 @@ void AWorkshopHUD::DrawHUD()
     const TCHAR* Controls[] = {
         TEXT("空格  甩出或收球    R  重摆"),
         TEXT("空格  捻柄旋转    R  重摆"),
-        TEXT("空格  推车    R  重摆"),
+        TEXT("空格  推车    V  遥控赛道    R  重摆"),
         TEXT("Tab  换面    空格或 Q  转动    F  打乱    R  重摆")
     };
     switch (Selected)
@@ -1108,8 +1269,29 @@ void AWorkshopGameMode::BeginPlay()
         bShowPicoRoom ? TEXT("PICO passthrough") : TEXT("Opaque"));
 #endif
     Toys->Build(false, bShowPicoRoom);
+#if WITH_EDITOR
+    FParse::Value(FCommandLine::Get(), TEXT("ChildlikeCapture="), CaptureDirectory);
+#endif
 #if !UE_BUILD_SHIPPING
     bRunSmoke = FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmoke"));
+    if (FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmokeRace")))
+    {
+        Toys->OpenRace();
+        SmokePhase = 19;
+        bRunSmoke = true;
+    }
+    if (FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmokeTricks")))
+    {
+        SmokePhase = 20;
+        bRunSmoke = true;
+    }
+#if WITH_EDITOR
+    if (FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmokePlaybackMenu")))
+    {
+        SmokePhase = 22;
+        bRunSmoke = true;
+    }
+#endif
 #endif
     UE_LOG(LogTemp, Display, TEXT("CHILDLIKE WORKSHOP READY"));
 }
@@ -1117,6 +1299,13 @@ void AWorkshopGameMode::BeginPlay()
 void AWorkshopGameMode::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+#if WITH_EDITOR
+    if (!CaptureDirectory.IsEmpty())
+    {
+        UpdateCapture(DeltaSeconds);
+        return;
+    }
+#endif
     if (!bRunSmoke)
     {
         return;
@@ -1458,7 +1647,8 @@ void AWorkshopGameMode::Tick(float DeltaSeconds)
         }
         if (Toys->GetShowcaseStage() == EShowcaseStage::Rung)
         {
-            if (!Require(Toys->GetShowcaseTileCount() == 10000 && Toys->GetShowcaseFallenCount() == 10000,
+            if (!Require(Toys->GetShowcaseTileCount() == UChildlikeToyScene::HouseDominoCount
+                    && Toys->GetShowcaseFallenCount() == UChildlikeToyScene::HouseDominoCount,
                 TEXT("all 10000 tiles stand, topple, and strike the bells")))
             {
                 return;
@@ -1481,7 +1671,12 @@ void AWorkshopGameMode::Tick(float DeltaSeconds)
                     && Toys->GetBuiltPose(SmokeLastBuildTile).GetRotation().GetUpVector().Z > 0.99,
                     TEXT("the existing build survives a template preview")))
             {
-                Advance();
+                Toys->OpenShowcase(EShowcaseLayout::Festival);
+                if (Require(Toys->GetShowcaseTileCount() == UChildlikeToyScene::FestivalDominoCount
+                        && Toys->LaunchShowcase(), TEXT("the elevated festival template starts with 16000 tiles")))
+                {
+                    Advance();
+                }
             }
         }
         else if (SmokeTime > 240.0f || Toys->GetShowcaseStage() == EShowcaseStage::Stalled)
@@ -1491,36 +1686,252 @@ void AWorkshopGameMode::Tick(float DeltaSeconds)
         break;
     case 14:
         {
+            const FShowcaseFollowTarget Target = Toys->GetShowcaseFollowTarget(SmokeFollowTrack);
+            SmokeFollowTrack = Target.Track;
+            bSmokeSawRaisedFollow |= Target.Room >= 2 && Target.Focus.Z > 40.0;
+            const FBox Bounds = Toys->GetShowcaseTravelBounds(Target.Room);
+            if (!Require(Bounds.IsInsideOrOn(Toys->GetShowcaseFollowEye(Target, FVector::ZeroVector)),
+                    TEXT("the chosen following viewpoint stays inside the house")))
+            {
+                return;
+            }
+            if (Toys->GetShowcaseStage() == EShowcaseStage::Stalled)
+            {
+                Require(++SmokeFestivalResumes <= 8 && Toys->ContinueShowcase(),
+                    TEXT("a stopped elevated relay can resume physically"));
+            }
+            else if (Toys->GetShowcaseStage() == EShowcaseStage::Rung)
+            {
+                if (Require(bSmokeSawRaisedFollow && Toys->GetShowcaseFallenCount() == UChildlikeToyScene::FestivalDominoCount,
+                        TEXT("the camera sees a raised tipping front and all 16000 tiles strike their bells")))
+                {
+                    Toys->CloseShowcase();
+                    Advance();
+                }
+            }
+            else if (SmokeTime > 380.0f)
+            {
+                Require(false, TEXT("the elevated festival finishes the physical relays"));
+            }
+            break;
+        }
+    case 15:
+        {
             while (Toys->UndoBuild())
             {
             }
             Toys->ShowBuildRooms(true, true);
+            for (const FVector& Point : {FVector(1044, -547, 49), FVector(733, 827, 71)})
+            {
+                FHitResult Surface;
+                if (!Require(Toys->TraceBuildRoom(Point + FVector(0, 0, 50), FVector::DownVector, Surface)
+                        && FMath::IsNearlyEqual(Surface.ImpactPoint.Z, Point.Z, 0.3)
+                        && Toys->AddBuildPiece(EWorkshopPiece::Domino,
+                            Toys->MakeBuildPose(EWorkshopPiece::Domino, Surface, 0.0, 0.0), 0)
+                        && Toys->UndoBuild(), TEXT("free-build can place dominoes on the bed and the table")))
+                {
+                    return;
+                }
+            }
             for (int32 Room = 2; Room < 6; ++Room)
             {
                 const FVector2D ViewPoint = Toys->GetHouseView(Room);
-                for (int32 Row = 0; Row < 20; ++Row)
+                const FBox Bounds = Toys->GetRoomViewBounds(Room);
+                for (int32 Row = 0; Row < 32; ++Row)
                 {
-                    const double Y = ViewPoint.Y - 152.0 + Row * 16.0;
+                    const double Offset = 20.0 + Row * 16.0;
+                    const double Y = Room % 2 == 0 ? Bounds.Max.Y - Offset : Bounds.Min.Y + Offset;
                     const FVector Start(ViewPoint.X + 16, Y, 0);
                     if (!Require(Toys->BuildDominoLine(Start, Start + FVector(471.2, 0, 0), Row % 6) == 125,
-                        TEXT("the four free-build rooms have space for 2500 tiles each")))
+                        TEXT("the four free-build rooms have space for 4000 tiles each")))
                     {
                         return;
                     }
                 }
             }
-            if (Require(Toys->CountBuildDominoes() == 10000
+            if (Require(Toys->CountBuildDominoes() == UChildlikeToyScene::MaxBuildDominoes
                     && !Toys->AddBuildPiece(EWorkshopPiece::Domino, FTransform(FVector(-80, 76, 5.37)), 0)
                     && Toys->AddBuildPiece(EWorkshopPiece::Board, FTransform(FVector(0, 135, 2.0)), 0),
-                    TEXT("all 10000 dominoes fit and wood remains independently available")))
+                    TEXT("all 16000 dominoes fit and wood remains independently available")))
             {
                 UE_LOG(LogTemp, Display, TEXT("CHILDLIKE BUILDER CAPACITY %d DOMINOES PLUS PROPS"), Toys->CountBuildDominoes());
-                bRunSmoke = false;
-                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE SMOKE PASSED"));
-                FPlatformMisc::RequestExitWithStatus(false, 0);
+                Toys->Reset(3);
+                Toys->TurnCube(0, 1);
+                Advance();
             }
             break;
         }
+    case 16:
+        if (!Toys->IsCubeTurning() && Require(Toys->GetCubeMoves() == 1 && !Toys->IsCubeSolved()
+                && Toys->CanUndoCubeTurn(), TEXT("a player turn enters the cube history")))
+        {
+            Toys->UndoCubeTurn();
+            Advance();
+        }
+        break;
+    case 17:
+        if (!Toys->IsCubeTurning() && Require(Toys->GetCubeMoves() == 0 && Toys->IsCubeSolved()
+                && !Toys->CanUndoCubeTurn(), TEXT("undo physically reverses the last cube turn")))
+        {
+            Toys->ScrambleCube(3);
+            Advance();
+        }
+        break;
+    case 18:
+        if (!Toys->IsCubeTurning() && Require(Toys->GetCubeMoves() == 0 && !Toys->IsCubeSolved()
+                && !Toys->CanUndoCubeTurn(), TEXT("a three-turn practice scramble starts a fresh move count")))
+        {
+            Toys->OpenRace();
+            Advance();
+        }
+        break;
+    case 19:
+        Toys->DriveRace(DeltaSeconds, 1.0, 0.0, false, true);
+#if !UE_BUILD_SHIPPING
+        if (FMath::FloorToInt(SmokeTime / 3.0) > FMath::FloorToInt((SmokeTime - DeltaSeconds) / 3.0))
+        {
+            UE_LOG(LogTemp, Display, TEXT("CHILDLIKE RACE TEST %.1f s %s / %.0f cm/s"), SmokeTime,
+                *Toys->GetCarLocation().ToCompactString(), Toys->GetCarSpeed());
+        }
+#endif
+        if (Toys->IsRaceFinished())
+        {
+            if (!Require(Toys->GetRaceLastLapSeconds() > 0.0 && Toys->GetRaceLastLapSeconds() < Toys->GetRaceSeconds()
+                    && Toys->DidRaceUseAssist(), TEXT("each completed race has a final lap split and tracks use of assist")))
+            {
+                return;
+            }
+            Toys->CloseRace();
+            Advance();
+        }
+        else
+        {
+            Require(SmokeTime < 100.0, TEXT("remote steering completes three ordered laps on the race circuit"));
+        }
+        break;
+    case 20:
+        {
+            SmokeGrip = FTransform(FQuat::Identity, FVector(65, -30, 145));
+            Toys->Grab(0, SmokeGrip);
+            SmokeYoYoMaxCord = 0.0f;
+            if (Require(Toys->StartYoYoTrick(SmokeYoYoTrick), TEXT("each yo-yo exercise starts from its normal grip")))
+            {
+                Advance();
+            }
+            break;
+        }
+    case 21:
+        SmokeYoYoMaxCord = FMath::Max(SmokeYoYoMaxCord, Toys->GetYoYoExtension());
+        if (!Toys->IsYoYoTrickPlaying())
+        {
+            const bool bReturn = SmokeYoYoTrick / Toys->YoYoTricksPerPage == 3;
+            UE_LOG(LogTemp, Display, TEXT("CHILDLIKE YOYO EXERCISE TEST %d, %.1f cm cord, %.1f cm left, %s"),
+                SmokeYoYoTrick + 1, SmokeYoYoMaxCord, Toys->GetYoYoExtension(), Toys->IsYoYoInHand() ? TEXT("caught") : TEXT("out"));
+            if (Require(SmokeYoYoMaxCord >= 75.0f && (!bReturn || Toys->IsYoYoInHand()),
+                TEXT("the exercise unwinds the real cord and catches on a return")))
+            {
+                if (++SmokeYoYoTrick < Toys->YoYoTrickPages * Toys->YoYoTricksPerPage)
+                {
+                    SmokePhase = 20;
+                }
+                else
+                {
+                    bRunSmoke = false;
+                    UE_LOG(LogTemp, Display, TEXT("CHILDLIKE SMOKE PASSED"));
+                    FPlatformMisc::RequestExitWithStatus(false, 0);
+                }
+            }
+        }
+        else
+        {
+            Require(SmokeTime < 8.0, TEXT("the yo-yo demonstration hands control back to the player"));
+        }
+        break;
+#if WITH_EDITOR
+    case 22:
+        {
+            const APlayerController* Player = GetWorld()->GetFirstPlayerController();
+            AWorkshopPawn* Pawn = Player ? Player->GetPawn<AWorkshopPawn>() : nullptr;
+            if (!Require(Pawn != nullptr, TEXT("the playback menu has a player pawn")))
+            {
+                return;
+            }
+            using EAction = AWorkshopPawn::EPlayAction;
+            Pawn->ActivateBuilderAction(*Toys, EAction::ShowcaseChoose, int32(EShowcaseLayout::Waves));
+            Toys->ToggleShowcaseRelays();
+            Pawn->Journey->PreferredShowcaseCamera = uint8(AWorkshopPawn::EShowcaseCamera::Close);
+            Pawn->UpdatePlayCard(*Toys, 0.0f);
+            if (!Require(!Pawn->CardTitle->bHiddenInGame, TEXT("setup shows the launch controls")))
+            {
+                return;
+            }
+            Pawn->ActivateBuilderAction(*Toys, EAction::ShowcaseLaunch, INDEX_NONE);
+            if (!Require(Pawn->CardTitle->bHiddenInGame && Pawn->IsFollowingShowcase(),
+                    TEXT("launch recalls the saved camera and immediately hides the full menu")))
+            {
+                return;
+            }
+            Pawn->UpdatePlayCard(*Toys, 0.0f);
+            const FTransform Eye = Pawn->Camera->GetComponentTransform();
+            const FVector Tab = Eye.InverseTransformPosition(Pawn->CardButtons[0]->GetComponentLocation());
+            if (!Require(Pawn->CardTitle->bHiddenInGame && !Pawn->CardButtons[0]->bHiddenInGame
+                    && Pawn->CardButtons[1]->bHiddenInGame && Tab.Y > 0.25 * Tab.X && Pawn->AimedAction == EAction::None,
+                    TEXT("playback leaves only a peripheral menu tab")))
+            {
+                return;
+            }
+            const FRotator PreviousView = Pawn->Camera->GetRelativeRotation();
+            Pawn->Camera->SetWorldRotation((Pawn->CardButtons[0]->GetComponentLocation() - Eye.GetLocation()).Rotation());
+            Pawn->UpdatePlayCard(*Toys, 0.0f);
+            if (!Require(Pawn->AimedAction == EAction::TogglePlaybackMenu && Pawn->ConfirmPlayCard(*Toys),
+                    TEXT("aiming at the tab and confirming recalls the menu")))
+            {
+                return;
+            }
+            Pawn->Camera->SetRelativeRotation(PreviousView);
+            Pawn->UpdatePlayCard(*Toys, 0.0f);
+            if (Require(!Pawn->CardTitle->bHiddenInGame && Pawn->PlaybackMenuUntil > GetWorld()->GetTimeSeconds(),
+                    TEXT("recalled controls stay visible briefly")))
+            {
+                Advance();
+            }
+            break;
+        }
+    case 23:
+        {
+            AWorkshopPawn* Pawn = GetWorld()->GetFirstPlayerController()->GetPawn<AWorkshopPawn>();
+            Pawn->UpdateShowcaseFollow(*Toys, DeltaSeconds);
+            Pawn->UpdateRoomView(*Toys);
+            Pawn->UpdatePlayCard(*Toys, DeltaSeconds);
+            if (SmokeTime >= 4.5f && !Require(Pawn->CardTitle->bHiddenInGame,
+                    TEXT("inactive controls automatically collapse during follow")))
+            {
+                return;
+            }
+            if (SmokeTime >= 4.5f && SmokeTime - DeltaSeconds < 4.5f)
+            {
+                FString Screenshot;
+                if (FParse::Value(FCommandLine::Get(), TEXT("ChildlikeMenuShot="), Screenshot))
+                {
+                    GetWorld()->GetFirstPlayerController()->GetHUD()->bShowHUD = false;
+                    FScreenshotRequest::RequestScreenshot(Screenshot, false, false);
+                }
+            }
+            if (SmokeTime > 5.0f && Toys->GetShowcaseArmedRoom() != INDEX_NONE
+                && Require(!Pawn->CardButtons[1]->bHiddenInGame && Pawn->CardButtonText[0]->Text.ToString() == TEXT("放行"),
+                    TEXT("a waiting manual relay has a compact release control")))
+            {
+                bRunSmoke = false;
+                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE PLAYBACK MENU SMOKE PASSED"));
+                FPlatformMisc::RequestExitWithStatus(false, 0);
+            }
+            else
+            {
+                Require(SmokeTime < 55.0f, TEXT("manual relay reaches a release point"));
+            }
+            break;
+        }
+#endif
     default:
         break;
     }

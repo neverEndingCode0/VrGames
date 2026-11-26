@@ -25,6 +25,12 @@ void AWorkshopPawn::LoadJourney()
     Journey->NextToyRound = FMath::Clamp(Journey->NextToyRound, 0, FWorkshopTrials::RoundCount - 1);
     Journey->ToySeconds = FMath::IsFinite(Journey->ToySeconds) ? FMath::Clamp(Journey->ToySeconds, 0.0f, 86400.0f) : 0.0f;
     Journey->HouseSeconds = FMath::IsFinite(Journey->HouseSeconds) ? FMath::Clamp(Journey->HouseSeconds, 0.0f, 86400.0f) : 0.0f;
+    if (Journey->PreferredShowcaseCamera > uint8(EShowcaseCamera::Overview))
+    {
+        Journey->PreferredShowcaseCamera = uint8(EShowcaseCamera::Fixed);
+    }
+    Journey->BestManualRaceMilliseconds = FMath::Clamp(Journey->BestManualRaceMilliseconds, 0, 86400000);
+    Journey->BestAssistedRaceMilliseconds = FMath::Clamp(Journey->BestAssistedRaceMilliseconds, 0, 86400000);
     UE_LOG(LogTemp, Display, TEXT("CHILDLIKE JOURNEY LOADED CHAPTER %d ROUND %d"), int32(Journey->Chapter), Journey->NextToyRound + 1);
 }
 
