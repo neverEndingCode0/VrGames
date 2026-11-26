@@ -414,6 +414,7 @@ void UChildlikeToyScene::RestoreShowcaseTiles()
         }
         Track.Fallen = Track.ActiveBegin = Track.ActiveEnd = 0;
         Track.LastProgress = Track.BellTime = 0.0f;
+        Track.LastAutoNudgedTile = INDEX_NONE;
         Track.bRunning = Track.bRung = Track.bArmed = Track.bStalled = false;
         Track.Dome->SetRelativeRotation(FRotator::ZeroRotator);
         if (Track.RelayArm)
@@ -599,32 +600,34 @@ bool UChildlikeToyScene::GetShowcaseStall(int32& Room, int32& Tile) const
 bool UChildlikeToyScene::ContinueShowcase()
 {
     FShowcaseTrack* Track = ShowcaseTracks.FindByPredicate([](const FShowcaseTrack& Line) { return Line.bStalled; });
-    if (!Track)
-    {
-        return false;
-    }
-    const int32 Front = FMath::Min(Track->Fallen, Track->Count - 1);
-    FShowcaseTile& Tile = ShowcaseTiles[Track->First + Front];
+    return Track && NudgeShowcaseTrack(*Track);
+}
+
+bool UChildlikeToyScene::NudgeShowcaseTrack(FShowcaseTrack& Track)
+{
+    const int32 Front = FMath::Min(Track.Fallen, Track.Count - 1);
+    FShowcaseTile& Tile = ShowcaseTiles[Track.First + Front];
     if (!Tile.Body)
     {
         return false;
     }
-    if (Track->Fallen == Track->Count)
+    if (Track.Fallen == Track.Count)
     {
         Tile.Hinge->BreakConstraint();
         Tile.Body->SetWorldTransform(Tile.Rest, false, nullptr, ETeleportType::TeleportPhysics);
         Tile.Body->SetPhysicsLinearVelocity(FVector::ZeroVector);
         Tile.Body->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector);
         AttachTileHinge(*Tile.Hinge, *Tile.Body, Tile.Rest, BuildHalfExtent(EWorkshopPiece::Domino).Z);
-        --Track->Fallen;
+        --Track.Fallen;
         --ShowcaseFallen;
     }
 
-    Track->bStalled = false;
-    Track->LastProgress = ShowcaseTime;
+    Track.bStalled = false;
+    Track.LastProgress = ShowcaseTime;
+    Tile.Body->WakeAllRigidBodies();
     Tile.Body->AddImpulseAtLocation(Tile.Rest.GetRotation().GetForwardVector() * 2.15,
         Tile.Body->GetComponentLocation() + FVector(0, 0, 3.0));
-    UE_LOG(LogTemp, Display, TEXT("CHILDLIKE SHOWCASE CONTINUED ROOM %d TILE %d"), Track->Room, Front + 1);
+    UE_LOG(LogTemp, Display, TEXT("CHILDLIKE SHOWCASE CONTINUED ROOM %d TILE %d"), Track.Room, Front + 1);
     return true;
 }
 
@@ -671,6 +674,15 @@ void UChildlikeToyScene::UpdateShowcase(float Dt)
             {
                 Track.LastProgress = ShowcaseTime;
                 Track.bStalled = false;
+            }
+            // Give a live cascade one physical push per stopped tile. A relay
+            // still has to launch, and every tile and bell still needs a hit.
+            if (!Track.bRung && !Track.bStalled && Track.Fallen > 0 && Track.Fallen < Track.Count
+                && Track.LastAutoNudgedTile != Track.Fallen && ShowcaseTime - Track.LastProgress >= 2.0f
+                && NudgeShowcaseTrack(Track))
+            {
+                Track.LastAutoNudgedTile = Track.Fallen;
+                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE SHOWCASE AUTO NUDGE ROOM %d TILE %d"), Track.Room, Track.Fallen + 1);
             }
             if (!Track.bRung && !Track.bStalled && ShowcaseTime - Track.LastProgress >= 7.0f)
             {

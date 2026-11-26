@@ -225,6 +225,7 @@ private:
                             USceneComponent* Parent = nullptr, UMaterialInterface* Enamel = nullptr,
                             UMaterialInterface* Gold = nullptr);
     void StartShowcaseTrack(FShowcaseTrack& Track);
+    bool NudgeShowcaseTrack(FShowcaseTrack& Track);
     void ActivateShowcaseTiles(FShowcaseTrack& Track);
     void ReleaseShowcaseTile(int32 Index);
     void RestoreShowcaseTiles();
@@ -430,6 +431,7 @@ private:
         int32 ActiveBegin = 0;
         int32 ActiveEnd = 0;
         float LastProgress = 0.0f;
+        int32 LastAutoNudgedTile = INDEX_NONE;
         float BellTime = 0.0f;
         EShowcaseTrigger Trigger = EShowcaseTrigger::Ball;
         UBoxComponent* Bell = nullptr;
