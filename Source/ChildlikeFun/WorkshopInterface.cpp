@@ -73,6 +73,7 @@ void AWorkshopPawn::CreatePlayCard(UStaticMesh* Mesh, UMaterialInterface* Materi
 {
     PlayCard = CreateDefaultSubobject<USceneComponent>(TEXT("PlayCard"));
     PlayCard->SetupAttachment(GetRootComponent());
+    PlayCard->SetAbsolute(true, true, true);
 
     auto MakePlate = [this, Mesh, Material](FName Name)
     {
@@ -682,7 +683,6 @@ void AWorkshopPawn::UpdateInteractionAim()
     const bool bWasScreenPointer = bScreenPointerActive;
     bPointerAim = false;
     bScreenPointerActive = false;
-#if PLATFORM_ANDROID
     if (bEmulatorGaze)
     {
         const FHand* Hand = Hands[1].bTracked ? &Hands[1] : Hands[0].bTracked ? &Hands[0] : nullptr;
@@ -728,7 +728,6 @@ void AWorkshopPawn::UpdateInteractionAim()
             bPointerAim = true;
         }
     }
-#endif
     if (bPointerAim != bWasPointer || bScreenPointerActive != bWasScreenPointer)
     {
         DwellSeconds = 0.0f;
@@ -850,23 +849,28 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
         const bool bShowcase = BuilderPanel == EBuilderPanel::Showcase;
         const bool bFollowViewPitch = bShowcase || bControllingRace;
         const FRotator Angles = View.Rotator();
-        // Follow the cinematic view without following a user's head turn toward the tab.
-        const bool bTrackPlaybackView = bAtEdge && !bPointerAim && bShowcase && IsFollowingShowcase() && FollowRoom != INDEX_NONE;
+        // Only the collapsed tab follows the programmed camera. An open card stays where it was placed.
+        const bool bTrackPlaybackView = bTab && bShowcase && IsFollowingShowcase() && FollowRoom != INDEX_NONE;
         const FQuat CardView = bTrackPlaybackView ? FRotator(ViewPitch + FollowHeadPitch, FollowYaw, 0).Quaternion()
             : bAtEdge ? FRotator(Angles.Pitch, Angles.Yaw, 0).Quaternion()
             : bFollowViewPitch ? FRotator(FMath::Clamp(Angles.Pitch, -47.0, 15.0), Angles.Yaw, 0).Quaternion()
             : bKeepCardAboveTable ? FRotator(0, Angles.Yaw, 0).Quaternion() : View.GetRotation();
         const FVector CardLocation = PlayCard->GetComponentLocation();
+        const FQuat PanelRotation = PlayCard->GetComponentQuat();
         const double PreviousScale = PlayCard->GetComponentScale().X;
-        const FVector Offset = CardView.UnrotateVector(CardLocation - Eye);
-        const double UpperEdge = bAtEdge ? 0.49 : bFollowViewPitch ? 0.30 : 0.47;
-        const FVector PreviousExtent = CardHalfExtent(PlayCard->GetComponentQuat(), bTab) * PreviousScale;
+        const FVector Offset = View.InverseTransformPositionNoScale(CardLocation);
+        const FVector ViewExtent = CardHalfExtent(View.GetRotation().Inverse() * PanelRotation, bTab) * PreviousScale;
+        const double FarDepth = Offset.X + ViewExtent.X;
+        const bool bOutOfView = FarDepth <= 0.0 || FMath::Abs(Offset.Y) > FarDepth * 0.94 + ViewExtent.Y
+            || FMath::Abs(Offset.Z) > FarDepth * 0.70 + ViewExtent.Z;
+        const double DistanceToPanel = (Eye - CardLocation) | PanelRotation.GetForwardVector();
+        const FVector PreviousExtent = CardHalfExtent(PanelRotation, bTab) * PreviousScale;
         const bool bBlocked = RoomViewBounds.IsValid
             && (!RoomViewBounds.IsInsideOrOn(CardLocation - PreviousExtent) || !RoomViewBounds.IsInsideOrOn(CardLocation + PreviousExtent));
-        if (!bPlayCardVisible || bLayoutChanged || (bAtEdge && bPointerAim) || bTrackPlaybackView || bBlocked
-            || Offset.X < 42.0 * PreviousScale || Offset.X > 126.0 || FMath::Abs(Offset.Y) > Offset.X * 0.64
-            || Offset.Z > Offset.X * UpperEdge || Offset.Z < -Offset.X * 0.36)
+        if (!bPlayCardVisible || bLayoutChanged || bTrackPlaybackView || bBlocked || bOutOfView
+            || DistanceToPanel < 38.0 * PreviousScale || Offset.SizeSquared() > FMath::Square(155.0))
         {
+            const FVector Anchor = bTrackPlaybackView ? FollowAnchor : Eye;
             const FVector CardOffset = bAtEdge ? FVector(74.0, 32.0, bTab ? 23.0 : 16.0)
                 : FVector(bFollowViewPitch ? 70.0 : 74.0, 0,
                 bFollowViewPitch ? 13.0 : bKeepCardAboveTable ? 6.5 : 17.0);
@@ -881,16 +885,16 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
                 {
                     if (const double Far = Delta[Axis] + Extent[Axis]; Far > 0.0)
                     {
-                        Scale = FMath::Min(Scale, (RoomViewBounds.Max[Axis] - Eye[Axis]) / Far);
+                        Scale = FMath::Min(Scale, (RoomViewBounds.Max[Axis] - Anchor[Axis]) / Far);
                     }
                     if (const double Near = Delta[Axis] - Extent[Axis]; Near < 0.0)
                     {
-                        Scale = FMath::Min(Scale, (RoomViewBounds.Min[Axis] - Eye[Axis]) / Near);
+                        Scale = FMath::Min(Scale, (RoomViewBounds.Min[Axis] - Anchor[Axis]) / Near);
                     }
                 }
                 Scale = FMath::Max(0.25, Scale);
             }
-            PlayCard->SetWorldTransform(FTransform(Rotation, Eye + Delta * Scale, FVector(Scale * LayoutScale)));
+            PlayCard->SetWorldTransform(FTransform(Rotation, Anchor + Delta * Scale, FVector(Scale * LayoutScale)));
             PlayCard->SetHiddenInGame(false, true);
             bPlayCardVisible = true;
         }

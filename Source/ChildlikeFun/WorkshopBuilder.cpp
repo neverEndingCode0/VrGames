@@ -193,6 +193,13 @@ void AWorkshopPawn::UpdateShowcaseFollow(const UChildlikeToyScene& Toys, float D
     {
         return;
     }
+    // Keep the player's viewpoint steady while a visible playback menu accepts input.
+    if (FollowRoom != INDEX_NONE && bPlayCardVisible && PlayCardLayout == EPlayCardLayout::PlaybackPanel
+        && GetPlayCardLayout(Toys, GetWorld()->GetTimeSeconds()) == EPlayCardLayout::PlaybackPanel)
+    {
+        ApplyViewPitch();
+        return;
+    }
     const bool bOverview = ShowcaseCamera == EShowcaseCamera::Overview;
     const FShowcaseFollowTarget Target = bOverview ? FShowcaseFollowTarget() : Toys.GetShowcaseFollowTarget(FollowTrack);
     if (!bOverview && Target.Track == INDEX_NONE)

@@ -766,6 +766,7 @@ void AWorkshopPawn::ConfirmOrGrab()
     {
         return;
     }
+    UpdatePlayCard(*Toys, 0.0f);
     if (ConfirmPlayCard(*Toys))
     {
         return;
@@ -854,10 +855,6 @@ void AWorkshopPawn::GrabToy(UChildlikeToyScene& Toys, int32 Toy, bool bUsingHand
 
 void AWorkshopPawn::UpdateHandPickup(UChildlikeToyScene& Toys)
 {
-    if (bJourneySummary)
-    {
-        return;
-    }
     if (bEmulatorGaze)
     {
         const bool bPinching = Hands[1].bPinching || Hands[0].bPinching;
@@ -874,9 +871,14 @@ void AWorkshopPawn::UpdateHandPickup(UChildlikeToyScene& Toys)
         return;
     }
     const bool bPinching = Hands[1].bPinching;
-    if (BuilderPanel != EBuilderPanel::Closed)
+    const bool bPressed = bPinching && !bRightHandWasPinching;
+    if (bPressed)
     {
-        if (bPinching && !bRightHandWasPinching)
+        UpdatePlayCard(Toys, 0.0f);
+    }
+    if (BuilderPanel != EBuilderPanel::Closed || bJourneySummary)
+    {
+        if (bPressed)
         {
             ConfirmPlayCard(Toys);
         }
@@ -885,15 +887,14 @@ void AWorkshopPawn::UpdateHandPickup(UChildlikeToyScene& Toys)
     }
     if (ChainStage != EChainStage::Closed)
     {
-        const bool bPress = bPinching && !bRightHandWasPinching;
-        if (!UseChainGrip(Toys, bPress, !bPinching && bRightHandWasPinching, true) && bPress)
+        if (!UseChainGrip(Toys, bPressed, !bPinching && bRightHandWasPinching, true) && bPressed)
         {
             ConfirmPlayCard(Toys);
         }
         bRightHandWasPinching = bPinching;
         return;
     }
-    if (bPinching && !bRightHandWasPinching)
+    if (bPressed)
     {
         const int32 Touched = FindTouchedToy(Toys);
         if (HeldToy == INDEX_NONE && Touched != INDEX_NONE)
@@ -1702,12 +1703,52 @@ void AWorkshopGameMode::Tick(float DeltaSeconds)
             }
             else if (Toys->GetShowcaseStage() == EShowcaseStage::Rung)
             {
-                if (Require(bSmokeSawRaisedFollow && Toys->GetShowcaseFallenCount() == UChildlikeToyScene::FestivalDominoCount,
+                if (!Require(bSmokeSawRaisedFollow && Toys->GetShowcaseFallenCount() == UChildlikeToyScene::FestivalDominoCount,
                         TEXT("the camera sees a raised tipping front and all 16000 tiles strike their bells")))
                 {
-                    Toys->CloseShowcase();
-                    Advance();
+                    return;
                 }
+#if WITH_EDITOR
+                AWorkshopPawn* Pawn = GetWorld()->GetFirstPlayerController()->GetPawn<AWorkshopPawn>();
+                using ECamera = AWorkshopPawn::EShowcaseCamera;
+                using EAction = AWorkshopPawn::EPlayAction;
+                const FTransform OriginalPawn = Pawn->GetActorTransform();
+                const FRotator OriginalHead = Pawn->Camera->GetRelativeRotation();
+                Pawn->BuilderPanel = AWorkshopPawn::EBuilderPanel::Showcase;
+                for (ECamera Mode : {ECamera::Close, ECamera::Overview, ECamera::Fixed})
+                {
+                    Pawn->SetShowcaseCamera(*Toys, Mode);
+                    Pawn->UpdateRoomView(*Toys);
+                    Pawn->UpdatePlayCard(*Toys, 0.0f);
+                    const FTransform Menu = Pawn->PlayCard->GetComponentTransform();
+                    const FTransform Viewpoint = Pawn->GetActorTransform();
+                    Pawn->AddActorWorldOffset(FVector(0.0, 2.0, 0.0));
+                    const FVector Eye = Pawn->Camera->GetComponentLocation();
+                    const FVector Aim = (Pawn->CardButtons[1]->GetComponentLocation() - Eye).GetSafeNormal();
+                    Pawn->Camera->SetWorldRotation(Aim.Rotation());
+                    Pawn->bEmulatorGaze = Pawn->Hands[1].bTracked = true;
+                    Pawn->Hands[1].Pinch = Eye + Aim * 60.0;
+                    Pawn->UpdateShowcaseFollow(*Toys, 0.05f);
+                    Pawn->UpdatePlayCard(*Toys, 0.0f);
+                    Pawn->LastConfirmTime = -1.0;
+                    if (!Require(Pawn->bPointerAim && Pawn->PlayCard->GetComponentTransform().Equals(Menu, 0.01)
+                            && Pawn->AimedAction == EAction::ShowcaseCameraMenu && Pawn->ConfirmPlayCard(*Toys)
+                            && Pawn->bShowcaseCameraMenu, TEXT("completion controls stay reachable in every camera mode")))
+                    {
+                        return;
+                    }
+                    Pawn->bEmulatorGaze = false;
+                    Pawn->Hands[1] = AWorkshopPawn::FHand{};
+                    Pawn->Camera->SetRelativeRotation(OriginalHead);
+                    Pawn->SetActorTransform(Viewpoint);
+                }
+                Pawn->BuilderPanel = AWorkshopPawn::EBuilderPanel::Closed;
+                Pawn->SetActorTransform(OriginalPawn);
+                Pawn->HidePlayCard();
+                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE SHOWCASE RESULT MENU PASSED ALL THREE CAMERA MODES"));
+#endif
+                Toys->CloseShowcase();
+                Advance();
             }
             else if (SmokeTime > 380.0f)
             {
@@ -1857,6 +1898,42 @@ void AWorkshopGameMode::Tick(float DeltaSeconds)
                 return;
             }
             using EAction = AWorkshopPawn::EPlayAction;
+            const FRotator HomeView = Pawn->Camera->GetRelativeRotation();
+            Pawn->UpdatePlayCard(*Toys, 0.0f);
+            {
+                TGuardValue<bool> UseXR(Pawn->bUsingXR, true);
+                Pawn->Grips[1].Source = AWorkshopPawn::EGripSource::Placeholder;
+                Pawn->Grips[1].Pose = FTransform(FQuat::Identity, FVector(65, 24, 117));
+                for (int32 Toy = 0; Toy < 4; ++Toy)
+                {
+                    Pawn->Camera->SetWorldRotation((Toys->GetToyCenter(Toy) - Pawn->Camera->GetComponentLocation()).Rotation());
+                    Pawn->LastConfirmTime = -1.0;
+                    Pawn->ConfirmOrGrab();
+                    if (!Require(Pawn->HeldToy == Toy, TEXT("controller confirmation uses the current aim to pick up each table toy")))
+                    {
+                        return;
+                    }
+                    Pawn->PutToyBack(*Toys);
+                }
+                Pawn->Grips[1] = AWorkshopPawn::FGripMotion{};
+            }
+            Pawn->bJourneySummary = true;
+            Pawn->Camera->SetRelativeRotation(HomeView);
+            Pawn->HidePlayCard();
+            Pawn->UpdatePlayCard(*Toys, 0.0f);
+            Pawn->Camera->SetWorldRotation((Pawn->CardButtons[2]->GetComponentLocation() - Pawn->Camera->GetComponentLocation()).Rotation());
+            Pawn->Hands[1].bTracked = Pawn->Hands[1].bPinching = true;
+            Pawn->LastConfirmTime = -1.0;
+            Pawn->UpdateHandPickup(*Toys);
+            if (!Require(!Pawn->bJourneySummary, TEXT("a hand pinch can leave the journey summary")))
+            {
+                return;
+            }
+            Pawn->Hands[1] = AWorkshopPawn::FHand{};
+            Pawn->bRightHandWasPinching = false;
+            Pawn->LastConfirmTime = -1.0;
+            Pawn->Camera->SetRelativeRotation(HomeView);
+            UE_LOG(LogTemp, Display, TEXT("CHILDLIKE TABLE TOY PICKUP AND SUMMARY PINCH PASSED"));
             Pawn->ActivateBuilderAction(*Toys, EAction::ShowcaseChoose, int32(EShowcaseLayout::Waves));
             Toys->ToggleShowcaseRelays();
             Pawn->Journey->PreferredShowcaseCamera = uint8(AWorkshopPawn::EShowcaseCamera::Close);
@@ -1881,13 +1958,21 @@ void AWorkshopGameMode::Tick(float DeltaSeconds)
                 return;
             }
             const FRotator PreviousView = Pawn->Camera->GetRelativeRotation();
-            Pawn->Camera->SetWorldRotation((Pawn->CardButtons[0]->GetComponentLocation() - Eye.GetLocation()).Rotation());
+            const FTransform TabPose = Pawn->PlayCard->GetComponentTransform();
+            const FVector Aim = (Pawn->CardButtons[0]->GetComponentLocation() - Eye.GetLocation()).GetSafeNormal();
+            Pawn->Camera->SetWorldRotation(Aim.Rotation());
+            Pawn->bEmulatorGaze = true;
+            Pawn->Hands[1].bTracked = true;
+            Pawn->Hands[1].Pinch = Eye.GetLocation() + Aim * 60.0;
             Pawn->UpdatePlayCard(*Toys, 0.0f);
-            if (!Require(Pawn->AimedAction == EAction::TogglePlaybackMenu && Pawn->ConfirmPlayCard(*Toys),
-                    TEXT("aiming at the tab and confirming recalls the menu")))
+            if (!Require(Pawn->bPointerAim && Pawn->PlayCard->GetComponentTransform().Equals(TabPose, 0.01)
+                    && Pawn->AimedAction == EAction::TogglePlaybackMenu && Pawn->ConfirmPlayCard(*Toys),
+                    TEXT("turning toward the tab with the emulator pointer leaves the button in reach")))
             {
                 return;
             }
+            Pawn->Hands[1] = AWorkshopPawn::FHand{};
+            Pawn->bEmulatorGaze = false;
             Pawn->Camera->SetRelativeRotation(PreviousView);
             Pawn->UpdatePlayCard(*Toys, 0.0f);
             if (Require(!Pawn->CardTitle->bHiddenInGame && Pawn->PlaybackMenuUntil > GetWorld()->GetTimeSeconds(),
@@ -1900,7 +1985,14 @@ void AWorkshopGameMode::Tick(float DeltaSeconds)
     case 23:
         {
             AWorkshopPawn* Pawn = GetWorld()->GetFirstPlayerController()->GetPawn<AWorkshopPawn>();
+            const FTransform Before = Pawn->GetActorTransform();
+            const bool bMenuOpen = Pawn->PlaybackMenuUntil > GetWorld()->GetTimeSeconds();
             Pawn->UpdateShowcaseFollow(*Toys, DeltaSeconds);
+            if (!Require(!bMenuOpen || Pawn->GetActorTransform().Equals(Before, 0.01),
+                    TEXT("the viewpoint stays still while the playback menu is open")))
+            {
+                return;
+            }
             Pawn->UpdateRoomView(*Toys);
             Pawn->UpdatePlayCard(*Toys, DeltaSeconds);
             if (SmokeTime >= 4.5f && !Require(Pawn->CardTitle->bHiddenInGame,
