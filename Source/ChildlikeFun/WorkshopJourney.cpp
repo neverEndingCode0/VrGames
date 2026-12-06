@@ -31,6 +31,7 @@ void AWorkshopPawn::LoadJourney()
     }
     Journey->BestManualRaceMilliseconds = FMath::Clamp(Journey->BestManualRaceMilliseconds, 0, 86400000);
     Journey->BestAssistedRaceMilliseconds = FMath::Clamp(Journey->BestAssistedRaceMilliseconds, 0, 86400000);
+    Journey->ParkStars &= UChildlikeToyScene::AllParkStars;
     UE_LOG(LogTemp, Display, TEXT("CHILDLIKE JOURNEY LOADED CHAPTER %d ROUND %d"), int32(Journey->Chapter), Journey->NextToyRound + 1);
 }
 
@@ -81,4 +82,15 @@ void AWorkshopPawn::LeaveJourney(UChildlikeToyScene& Toys)
     }
     bPlayCardVisible = false;
     PlayCardReadyAt = GetWorld()->GetTimeSeconds() + 0.64;
+}
+
+void AWorkshopPawn::ReturnToPark(UChildlikeToyScene& Toys)
+{
+    ExitRace(Toys);
+    LeaveJourney(Toys);
+    if (BuilderPanel != EBuilderPanel::Closed)
+    {
+        ActivateBuilderAction(Toys, EPlayAction::BuilderExit, INDEX_NONE);
+    }
+    HidePlayCard();
 }

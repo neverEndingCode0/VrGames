@@ -22,6 +22,7 @@
 #include "UObject/ConstructorHelpers.h"
 
 #if PLATFORM_ANDROID
+#include "AndroidPermissionFunctionLibrary.h"
 #include "OpenXRBlueprintFunctionLibrary.h"
 #endif
 
@@ -55,12 +56,12 @@ FAutoConsoleCommand WorkshopSmokeCommand(TEXT("Childlike.SmokeTest"),
 
         FRequestPlaySessionParams Session;
         Session.SessionDestination = EPlaySessionDestinationType::NewProcess;
-        const FString LogPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Smoke-Editor.log"));
+        const FString SmokeLogPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Smoke-Editor.log"));
         const TCHAR* RenderOptions = Args.Contains(TEXT("Rendered"))
             ? TEXT("-nohighdpi -ExecCmds=\"MemReport -full\"") : TEXT("-nullrhi");
         Session.AdditionalStandaloneCommandLineParameters = FString::Printf(
-            TEXT("-ChildlikeSmoke %s -nosound -unattended -abslog=\"%s\""), RenderOptions, *LogPath);
-        UE_LOG(LogTemp, Display, TEXT("Workshop smoke test log: %s"), *LogPath);
+            TEXT("-ChildlikeSmoke %s -nosound -unattended -abslog=\"%s\""), RenderOptions, *SmokeLogPath);
+        UE_LOG(LogTemp, Display, TEXT("Workshop smoke test log: %s"), *SmokeLogPath);
         GEditor->RequestPlaySession(Session);
     }));
 #endif
@@ -172,11 +173,13 @@ void AWorkshopPawn::PlaceGazeDot(double Distance, bool bFocused)
     Distance = FMath::Clamp(Distance, 22.0, bEmulatorGaze ? 61.0 : 82.0);
     const double Scale = Distance / 105.0 * (bEmulatorGaze ? 1.53 : 1.24);
     const double Diameter = (bFocused ? 0.014 : 0.010) * Scale;
-    const FVector LocalRay = Camera->GetComponentQuat().UnrotateVector(InteractionDirection);
-    GazeDot->SetRelativeLocation(LocalRay * (Distance - 0.22));
+    const FTransform View = Camera->GetComponentTransform();
+    const FVector LocalOrigin = bEyeAim ? View.InverseTransformPositionNoScale(InteractionOrigin) : FVector::ZeroVector;
+    const FVector LocalRay = View.InverseTransformVectorNoScale(InteractionDirection);
+    GazeDot->SetRelativeLocation(LocalOrigin + LocalRay * (Distance - 0.22));
     GazeDot->SetRelativeRotation(LocalRay.Rotation());
     GazeDot->SetRelativeScale3D(FVector(0.002, Diameter, Diameter));
-    GazeDotOutline->SetRelativeLocation(LocalRay * Distance);
+    GazeDotOutline->SetRelativeLocation(LocalOrigin + LocalRay * Distance);
     GazeDotOutline->SetRelativeRotation(LocalRay.Rotation());
     GazeDotOutline->SetRelativeScale3D(FVector(0.002, 0.016 * Scale, 0.016 * Scale));
 }
@@ -486,14 +489,24 @@ void AWorkshopPawn::ConfigureSimulatorInput()
 {
 #if !UE_BUILD_SHIPPING
     bStartSimulatorHands = FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSimControls"));
+    bAllowEmulatorDwell = FParse::Param(FCommandLine::Get(), TEXT("ChildlikeHeadDwell"));
 #endif
     char IsEmulator[PROP_VALUE_MAX] = {};
     __system_property_get("ro.kernel.qemu", IsEmulator);
-    bEmulatorGaze = FCStringAnsi::Strcmp(IsEmulator, "1") == 0 && !bStartSimulatorHands
-        && !FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmoke"));
+    const bool bIsEmulator = FCStringAnsi::Strcmp(IsEmulator, "1") == 0;
+    const bool bSmoke = FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmoke"));
+    bEmulatorGaze = bIsEmulator && !bStartSimulatorHands && !bSmoke;
     if (bEmulatorGaze)
     {
         UE_LOG(LogTemp, Display, TEXT("CHILDLIKE EMULATOR MOUSE CONTROLS READY"));
+    }
+    if (!bIsEmulator && !bSmoke)
+    {
+        const FString Permission = TEXT("com.picovr.permission.EYE_TRACKING");
+        if (!UAndroidPermissionFunctionLibrary::CheckPermission(Permission))
+        {
+            UAndroidPermissionFunctionLibrary::AcquirePermissions({Permission});
+        }
     }
 }
 #endif
@@ -502,7 +515,7 @@ void AWorkshopPawn::SetXRMode(bool bEnabled)
 {
     if (bControllingRace)
     {
-        LeaveRaceShortcut();
+        ToggleRaceShortcut();
     }
     bUsingXR = bEnabled;
     LastViewportPointer.Reset();
@@ -525,6 +538,7 @@ void AWorkshopPawn::SetXRMode(bool bEnabled)
         bWallFade = false;
         if (UChildlikeToyScene* Toys = ToysFor(this))
         {
+            Toys->UpdateParkDisplay(false, 0);
             if (bJourneyActive)
             {
                 LeaveJourney(*Toys);
@@ -540,7 +554,7 @@ void AWorkshopPawn::SetXRMode(bool bEnabled)
             }
         }
         HidePlayCard();
-        bEmulatorTableCar = bRightHandWasPinching = false;
+        bEmulatorTableCar = bRightHandWasPinching = bLeftHandWasPinching = false;
 #if PLATFORM_ANDROID
         StopEmulatorToyMotion();
 #endif
@@ -602,11 +616,7 @@ void AWorkshopPawn::Tick(float DeltaSeconds)
         if (bUsingXR)
         {
             UpdatePlayCard(*Toys, DeltaSeconds);
-            if (!bEmulatorGaze && Hands[1].bTracked && Hands[1].bPinching && !bRightHandWasPinching)
-            {
-                ConfirmPlayCard(*Toys);
-            }
-            bRightHandWasPinching = Hands[1].bPinching;
+            UpdateHandPickup(*Toys);
         }
         return;
     }
@@ -658,7 +668,7 @@ void AWorkshopPawn::SetupPlayerInputComponent(UInputComponent* Input)
     Input->BindKey(EKeys::Tab, IE_Pressed, this, &AWorkshopPawn::NextCubeFace);
     Input->BindKey(EKeys::E, IE_Pressed, this, &AWorkshopPawn::ConfirmOrGrab);
     Input->BindKey(EKeys::V, IE_Pressed, this, &AWorkshopPawn::ToggleRaceShortcut);
-    Input->BindKey(EKeys::Escape, IE_Pressed, this, &AWorkshopPawn::LeaveRaceShortcut);
+    Input->BindKey(EKeys::Escape, IE_Pressed, this, &AWorkshopPawn::ReturnToParkShortcut);
 
     Input->BindKey(EKeys::F, IE_Pressed, this, &AWorkshopPawn::Scramble);
     UEnhancedInputComponent* Enhanced = CastChecked<UEnhancedInputComponent>(Input);
@@ -865,6 +875,29 @@ void AWorkshopPawn::UpdateHandPickup(UChildlikeToyScene& Toys)
         bRightHandWasPinching = bPinching;
         return;
     }
+    const bool bLeftPinch = Hands[0].bTracked && Hands[0].bPinching;
+    const bool bLeftPressed = bLeftPinch && !bLeftHandWasPinching;
+    bLeftHandWasPinching = bLeftPinch;
+    const bool bRightPinch = Hands[1].bTracked && Hands[1].bPinching;
+    const bool bRightPressed = bRightPinch && !bRightHandWasPinching;
+    if (bControllingRace)
+    {
+        if (bLeftPressed || bRightPressed)
+        {
+            ConfirmPlayCard(Toys);
+        }
+        bRightHandWasPinching = bRightPinch;
+        return;
+    }
+    // The left hand can confirm interface controls while the right hand remains free for physical toys.
+    if (bLeftPressed && !bRightPressed && HeldToy == INDEX_NONE && !bHoldingBridge)
+    {
+        UpdatePlayCard(Toys, 0.0f);
+        if (bOverCardControl || BuilderPanel != EBuilderPanel::Closed || AimedAction == EPlayAction::CollectParkStar)
+        {
+            ConfirmPlayCard(Toys);
+        }
+    }
     if (!Hands[1].bTracked)
     {
         bRightHandWasPinching = false;
@@ -897,7 +930,11 @@ void AWorkshopPawn::UpdateHandPickup(UChildlikeToyScene& Toys)
     if (bPressed)
     {
         const int32 Touched = FindTouchedToy(Toys);
-        if (HeldToy == INDEX_NONE && Touched != INDEX_NONE)
+        if (bOverCardControl || AimedAction == EPlayAction::CollectParkStar)
+        {
+            ConfirmPlayCard(Toys);
+        }
+        else if (HeldToy == INDEX_NONE && Touched != INDEX_NONE)
         {
             GrabToy(Toys, Touched, true);
         }
@@ -1164,11 +1201,14 @@ void AWorkshopPawn::ToggleRaceShortcut()
     }
 }
 
-void AWorkshopPawn::LeaveRaceShortcut()
+void AWorkshopPawn::ReturnToParkShortcut()
 {
     if (UChildlikeToyScene* Toys = ToysFor(this))
     {
-        ExitRace(*Toys);
+        if (bUsingXR || bControllingRace)
+        {
+            ReturnToPark(*Toys);
+        }
     }
 }
 
@@ -1261,11 +1301,17 @@ void AWorkshopGameMode::BeginPlay()
     bool bShowPicoRoom = false;
 #if PLATFORM_ANDROID
     constexpr auto AlphaBlend = EOpenXREnvironmentBlendMode::AlphaBlend;
-    if (UOpenXRBlueprintFunctionLibrary::GetSupportedEnvironmentBlendModes().Contains(AlphaBlend))
+    const auto BlendModes = UOpenXRBlueprintFunctionLibrary::GetSupportedEnvironmentBlendModes();
+    constexpr auto Opaque = EOpenXREnvironmentBlendMode::Opaque;
+    if (BlendModes.Contains(Opaque))
+    {
+        UOpenXRBlueprintFunctionLibrary::SetEnvironmentBlendMode(Opaque);
+    }
+    else if (BlendModes.Contains(AlphaBlend))
     {
         UOpenXRBlueprintFunctionLibrary::SetEnvironmentBlendMode(AlphaBlend);
-        bShowPicoRoom = UOpenXRBlueprintFunctionLibrary::GetEnvironmentBlendMode() == AlphaBlend;
     }
+    bShowPicoRoom = UOpenXRBlueprintFunctionLibrary::GetEnvironmentBlendMode() == AlphaBlend;
     UE_LOG(LogTemp, Display, TEXT("CHILDLIKE BACKGROUND: %s"),
         bShowPicoRoom ? TEXT("PICO passthrough") : TEXT("Opaque"));
 #endif
@@ -1275,6 +1321,13 @@ void AWorkshopGameMode::BeginPlay()
 #endif
 #if !UE_BUILD_SHIPPING
     bRunSmoke = FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmoke"));
+#if WITH_EDITOR
+    if (FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmokeMelody")))
+    {
+        SmokePhase = 100;
+        bRunSmoke = true;
+    }
+#endif
     if (FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmokeRace")))
     {
         Toys->OpenRace();
@@ -1343,6 +1396,53 @@ void AWorkshopGameMode::Tick(float DeltaSeconds)
     SmokeTime += DeltaSeconds;
     switch (SmokePhase)
     {
+#if WITH_EDITOR
+    case 100:
+        {
+            const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+            AWorkshopPawn* Pawn = PC ? PC->GetPawn<AWorkshopPawn>() : nullptr;
+            if (!Require(Pawn != nullptr, TEXT("the melody has a workshop pawn")))
+            {
+                return;
+            }
+            const uint8 SavedStars = Pawn->Journey->ParkStars;
+            Pawn->StartParkMelody(*Toys, 3);
+            const int32 First = Pawn->ParkMelody[0];
+            Pawn->CollectParkStar(*Toys, First);
+            if (!Require(Pawn->ParkMelodyCorrect == 0, TEXT("the demonstration ignores input")))
+            {
+                return;
+            }
+            Pawn->UpdateParkMelody(*Toys, Pawn->ParkMelodyStartedAt + 10.0);
+            Pawn->CollectParkStar(*Toys, (First + 1) % UChildlikeToyScene::ParkStarCount);
+            if (!Require(Pawn->ParkMelody.IsEmpty(), TEXT("an incorrect answer ends the attempt")))
+            {
+                return;
+            }
+            Pawn->StartParkMelody(*Toys, 3);
+            for (int32 Length = 3; Length <= 5; ++Length)
+            {
+                if (!Require(Pawn->ParkMelody.Num() == Length, TEXT("the next round adds a note")))
+                {
+                    return;
+                }
+                const TArray<int32> Pattern = Pawn->ParkMelody;
+                Pawn->UpdateParkMelody(*Toys, Pawn->ParkMelodyStartedAt + 10.0);
+                for (int32 Star : Pattern)
+                {
+                    Pawn->CollectParkStar(*Toys, Star);
+                }
+            }
+            if (Require(Pawn->ParkMelody.IsEmpty() && Pawn->ParkMelodyResult.Contains(TEXT("三轮全对"))
+                && Pawn->Journey->ParkStars == SavedStars, TEXT("three rounds finish without changing collected stars")))
+            {
+                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE MELODY SMOKE PASSED"));
+                bRunSmoke = false;
+                FPlatformMisc::RequestExitWithStatus(false, 0);
+            }
+            return;
+        }
+#endif
     case -1:
         {
             const APlayerController* Controller = GetWorld()->GetFirstPlayerController();
@@ -1900,6 +2000,56 @@ void AWorkshopGameMode::Tick(float DeltaSeconds)
             using EAction = AWorkshopPawn::EPlayAction;
             const FRotator HomeView = Pawn->Camera->GetRelativeRotation();
             Pawn->UpdatePlayCard(*Toys, 0.0f);
+            {
+                TGuardValue<uint8> ParkStars(Pawn->Journey->ParkStars, uint8(0));
+                for (int32 Index = 0; Index < UChildlikeToyScene::ParkStarCount; ++Index)
+                {
+                    const FVector Direction = (Toys->GetParkStarCenter(Index) - Pawn->Camera->GetComponentLocation()).GetSafeNormal();
+                    Pawn->Camera->SetWorldRotation(Direction.Rotation());
+                    Pawn->UpdatePlayCard(*Toys, 0.0f);
+                    if (!Require(Pawn->AimedAction == EAction::CollectParkStar && Pawn->AimedActionToy == Index
+                        && Pawn->Journey->ParkStars == 0, TEXT("each star can be aimed at from the entrance without being collected")))
+                    {
+                        return;
+                    }
+                }
+                Pawn->Journey->ParkStars = UChildlikeToyScene::AllParkStars;
+                Pawn->UpdatePlayCard(*Toys, 0.0f);
+                if (!Require(Pawn->AimedAction != EAction::CollectParkStar,
+                    TEXT("collected stars cannot be aimed at again")))
+                {
+                    return;
+                }
+            }
+            Pawn->Camera->SetRelativeRotation(HomeView);
+            Pawn->UpdatePlayCard(*Toys, 0.0f);
+            constexpr EAction Destinations[] = {EAction::ResumeJourney, EAction::StartRace, EAction::StartTrials,
+                EAction::StartShowcase, EAction::StartChain, EAction::StartBuilder};
+            for (int32 Index = 0; Index < UE_ARRAY_COUNT(Destinations); ++Index)
+            {
+                Pawn->Camera->SetWorldRotation((Pawn->CardButtons[Index]->GetComponentLocation()
+                    - Pawn->Camera->GetComponentLocation()).Rotation());
+                Pawn->UpdatePlayCard(*Toys, 0.0f);
+                if (!Require(Pawn->PlayCardLayout == AWorkshopPawn::EPlayCardLayout::Park && Pawn->bOverCardControl
+                    && Pawn->AimedAction == Destinations[Index], TEXT("all six park entrances have independent targets")))
+                {
+                    return;
+                }
+            }
+            Pawn->Camera->SetWorldRotation((Pawn->CardButtons[3]->GetComponentLocation()
+                - Pawn->Camera->GetComponentLocation()).Rotation());
+            Pawn->Hands[0].bTracked = Pawn->Hands[0].bPinching = true;
+            Pawn->UpdateHandPickup(*Toys);
+            if (!Require(Pawn->BuilderPanel == AWorkshopPawn::EBuilderPanel::ShowcasePicker,
+                TEXT("a left pinch confirms the aimed park entrance")))
+            {
+                return;
+            }
+            Pawn->Hands[0] = AWorkshopPawn::FHand{};
+            Pawn->bLeftHandWasPinching = false;
+            Pawn->ReturnToPark(*Toys);
+            Pawn->Camera->SetRelativeRotation(HomeView);
+            UE_LOG(LogTemp, Display, TEXT("CHILDLIKE PARK ENTRANCES AND PINCH PASSED"));
             {
                 TGuardValue<bool> UseXR(Pawn->bUsingXR, true);
                 Pawn->Grips[1].Source = AWorkshopPawn::EGripSource::Placeholder;

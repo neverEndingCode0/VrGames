@@ -13,7 +13,7 @@ public class ChildlikeFun : ModuleRules
         }
         if (Target.Platform == UnrealTargetPlatform.Android)
         {
-            PrivateDependencyModuleNames.AddRange(new[] { "OpenXRHMD", "PICOOpenXRHandTracking" });
+            PrivateDependencyModuleNames.AddRange(new[] { "AndroidPermission", "EyeTracker", "OpenXRHMD", "PICOOpenXRHandTracking" });
         }
     }
 }

@@ -43,6 +43,11 @@ public:
     static const TCHAR* ToyDisplayName(int32 Toy);
     static FVector TabletopPlacement(int32 Index);
     FVector GetToyCenter(int32 Index) const;
+    static constexpr int32 ParkStarCount = 3;
+    static constexpr uint8 AllParkStars = (1u << ParkStarCount) - 1u;
+    FVector GetParkStarCenter(int32 Index) const;
+    int32 FindParkStar(const FVector& Origin, const FVector& Direction, uint8 Collected, double MaxDepth) const;
+    void UpdateParkDisplay(bool bShow, uint8 Collected, int32 Focused = INDEX_NONE);
 
     void Grab(int32 Index, const FTransform& Grip, bool bKeepPose = false);
     void MoveGrip(int32 Index, const FTransform& Grip, FVector Velocity, double FingerRoll = 0.0);
@@ -194,6 +199,7 @@ private:
     void SetContactMaterial(UPrimitiveComponent* Body, float Friction, float Restitution);
     void BuildTable();
     void BuildWorkshopBackdrop();
+    void BuildParkStars();
     void BuildTabletop(UMaterialInterface* Wood);
     void BuildLighting(bool bPicoLighting);
     void BuildYoYo();
@@ -280,6 +286,18 @@ private:
 
     UPROPERTY()
     TObjectPtr<USceneComponent> WorkshopBackdrop;
+
+    UPROPERTY()
+    TArray<TObjectPtr<UProceduralMeshComponent>> ParkStars;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> ParkStarMaterial;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> ParkStarFocusMaterial;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> ParkDisplayCar;
 
     UPROPERTY()
     TObjectPtr<UStaticMesh> CubeMesh;

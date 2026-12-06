@@ -46,7 +46,7 @@ void AWorkshopPawn::EnterRace(UChildlikeToyScene& Toys)
     RaceReturnView = GetActorTransform();
     Toys.OpenRace();
     bControllingRace = true;
-    bRaceAssist = bEmulatorGaze;
+    bRaceAssist = bEmulatorGaze || Hands[0].bTracked || Hands[1].bTracked;
     ActivateRaceAction(Toys, EPlayAction::RaceReset, INDEX_NONE);
 
     const FVector Eye = UChildlikeToyScene::GetRaceView();
@@ -128,11 +128,11 @@ void AWorkshopPawn::ReadRaceThrottle(const FInputActionValue& Value)
 
 void AWorkshopPawn::UpdateRace(UChildlikeToyScene& Toys, float Dt)
 {
-    const APlayerController* Controller = Cast<APlayerController>(GetController());
-    const bool bForward = Controller && (Controller->IsInputKeyDown(EKeys::W) || Controller->IsInputKeyDown(EKeys::Up));
-    const bool bReverse = Controller && (Controller->IsInputKeyDown(EKeys::S) || Controller->IsInputKeyDown(EKeys::Down));
-    const bool bLeft = Controller && (Controller->IsInputKeyDown(EKeys::A) || Controller->IsInputKeyDown(EKeys::Left));
-    const bool bRight = Controller && (Controller->IsInputKeyDown(EKeys::D) || Controller->IsInputKeyDown(EKeys::Right));
+    const APlayerController* RacePlayerController = Cast<APlayerController>(GetController());
+    const bool bForward = RacePlayerController && (RacePlayerController->IsInputKeyDown(EKeys::W) || RacePlayerController->IsInputKeyDown(EKeys::Up));
+    const bool bReverse = RacePlayerController && (RacePlayerController->IsInputKeyDown(EKeys::S) || RacePlayerController->IsInputKeyDown(EKeys::Down));
+    const bool bLeft = RacePlayerController && (RacePlayerController->IsInputKeyDown(EKeys::A) || RacePlayerController->IsInputKeyDown(EKeys::Left));
+    const bool bRight = RacePlayerController && (RacePlayerController->IsInputKeyDown(EKeys::D) || RacePlayerController->IsInputKeyDown(EKeys::Right));
     const double Throttle = bForward ? 1.0 : bReverse ? -0.52 : bRaceTriggerHeld ? RaceTrigger : RaceRemoteThrottle;
     const double Knob = GetWorld()->GetTimeSeconds() < RaceSteerUntil ? RaceRemoteSteer : 0.0;
     const double Steering = FMath::Clamp(RaceStick + Knob + double(bRight) - double(bLeft), -1.0, 1.0);

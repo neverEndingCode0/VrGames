@@ -97,10 +97,7 @@ void UChildlikeToyScene::Build(bool bPreview, bool bPicoLighting)
     if (!bPreview)
     {
         SetContactMaterial(CollisionBox({0, 0, -4}, {650, 650, 4}, true), 0.52f, 0.11f);
-        if (!bPicoLighting)
-        {
-            BuildWorkshopBackdrop();
-        }
+        BuildWorkshopBackdrop();
     }
     BuildYoYo();
     BuildTop();

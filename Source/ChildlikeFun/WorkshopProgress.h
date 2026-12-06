@@ -33,6 +33,9 @@ public:
 
     UPROPERTY(SaveGame)
     int32 BestAssistedRaceMilliseconds = 0;
+
+    UPROPERTY(SaveGame)
+    uint8 ParkStars = 0;
 };
 
 USTRUCT()

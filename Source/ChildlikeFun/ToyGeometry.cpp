@@ -2,8 +2,11 @@
 
 #include "Components/BoxComponent.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/TextRenderComponent.h"
+#include "Engine/Font.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/TextureCube.h"
 #include "Engine/World.h"
@@ -157,7 +160,7 @@ void UChildlikeToyScene::BuildLighting(bool bPicoLighting)
 {
     UDirectionalLightComponent* Key = CreatePart<UDirectionalLightComponent>(GetOwner(), SceneRoot,
         FVector::ZeroVector, FRotator(-51, 33, 0));
-    Key->SetIntensity(bPicoLighting ? 1.6f : 2.15f);
+    Key->SetIntensity(bPicoLighting ? 1.55f : 1.85f);
     Key->SetCastShadows(true);
     Key->SetLightColor(FLinearColor(FColor(255, 245, 232)));
     Key->RegisterComponent();
@@ -165,7 +168,7 @@ void UChildlikeToyScene::BuildLighting(bool bPicoLighting)
     USkyLightComponent* Fill = CreatePart<USkyLightComponent>(GetOwner(), SceneRoot, FVector::ZeroVector);
     Fill->SourceType = SLS_SpecifiedCubemap;
     Fill->SetCubemap(SkyCubemap);
-    Fill->SetIntensity(0.68f);
+    Fill->SetIntensity(0.94f);
     Fill->SetCastShadows(false);
     Fill->RegisterComponent();
 }
@@ -193,36 +196,309 @@ void UChildlikeToyScene::BuildWorkshopBackdrop()
     WorkshopBackdrop = Pivot(FVector::ZeroVector, SceneRoot);
     UMaterialInterface* Oak = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/WorkshopOak.WorkshopOak"));
     UMaterialInterface* Plaster = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/WorkshopPlaster.WorkshopPlaster"));
-    auto* Floor = Finish(Oak ? Oak : WorkshopWood.Get(), FColor(218, 207, 191), 0.91f);
-    Floor->SetScalarParameterValue(TEXT("Tiling"), 2.8f);
-    auto* Walls = Finish(Plaster ? Plaster : Paint.Get(), FColor(224, 216, 200), 0.95f);
-    auto* Trim = Finish(WorkshopWood, FColor(223, 211, 198), 0.72f);
-    UMaterialInterface* Green = Surface(FColor(79, 118, 104), 0.92f);
-    UMaterialInterface* Linen = Surface(FColor(208, 190, 166), 0.94f);
-    UMaterialInterface* Paper = Surface(FColor(233, 213, 176), 0.98f);
-    Box(WorkshopBackdrop, {26, 0, -2.0}, {543, 442, 3.5}, Floor);
-    Box(WorkshopBackdrop, {285, 0, 138}, {13, 442, 276}, Walls);
+    UMaterialInterface* Floor = Finish(Plaster ? Plaster : Paint.Get(), FColor(214, 188, 152), 0.94f);
+    UMaterialInterface* Walls = Finish(Plaster ? Plaster : Paint.Get(), FColor(240, 219, 184), 0.94f);
+    UMaterialInterface* Birch = Finish(Oak ? Oak : WoodGrain.Get(), FColor(217, 159, 97), 0.76f);
+    UMaterialInterface* Gold = Surface(FColor(233, 173, 73), 0.85f);
+    UMaterialInterface* Jade = Surface(FColor(89, 120, 97), 0.86f);
+    UMaterialInterface* Blue = Surface(FColor(102, 133, 156), 0.88f);
+    UMaterialInterface* Red = Surface(FColor(179, 82, 61), 0.89f);
+    UMaterialInterface* Cream = Surface(FColor(246, 223, 184), 0.88f);
+    UMaterialInterface* Asphalt = Surface(FColor(68, 76, 82), 0.92f);
+    auto Plate = [&](FVector Position, FVector Size, UMaterialInterface* Material, FRotator Rotation = FRotator::ZeroRotator)
+    {
+        return Shape(CubeMesh, WorkshopBackdrop, Position, Size, Material, Rotation);
+    };
+    Plate({82, 0, -2}, {650, 460, 3.5}, Floor);
+    Plate({401, 0, 138}, {12, 460, 276}, Walls);
+    Plate({-237, 0, 138}, {12, 460, 276}, Walls);
+    Plate({82, 0, 278}, {650, 460, 6}, Walls)->SetCastShadow(false);
+    UMaterialInterface* Window = Surface(FColor(209, 219, 203), 0.94f);
     for (double Side : {-1.0, 1.0})
     {
-        Box(WorkshopBackdrop, {26, Side * 215, 138}, {535, 12, 276}, Walls);
-        Box(WorkshopBackdrop, {26, Side * 208, 3.1}, {531, 2, 6.2}, Trim);
+        Plate({82, Side * 224, 138}, {638, 12, 276}, Walls)->SetCastShadow(false);
+        Plate({82, Side * 216, 8}, {632, 4, 16}, Birch);
+        Plate({270, Side * 145, 134}, {21, 150, 268}, Walls);
+        Plate({269, Side * 76, 82}, {25, 15, 164}, Birch);
+        Plate({147, Side * 217, 169}, {128, 6, 113}, Birch);
+        Plate({147, Side * 213.7, 169}, {118, 1.6, 103}, Window);
+        Plate({147, Side * 212, 169}, {3.4, 2.4, 104}, Birch);
+        Plate({147, Side * 212, 163}, {118, 2.4, 3.4}, Birch);
+        Plate({147, Side * 211, 112}, {136, 12, 5.0}, Birch);
     }
-    Box(WorkshopBackdrop, {277.5, 0, 3.1}, {2, 416, 6.2}, Trim);
-    Box(WorkshopBackdrop, {256, 32, 40}, {44, 187, 6.3}, Trim);
-    Box(WorkshopBackdrop, {255, 32, 46.0}, {40, 180, 6.0}, Linen);
-    Box(WorkshopBackdrop, {273, 32, 23}, {6, 184, 36}, Trim);
+    Plate({269, 0, 257}, {24, 153, 34}, Walls);
+    constexpr int32 ArchSteps = 36;
+    TArray<FVector> ArchVertices;
+    TArray<int32> ArchTriangles;
+    TArray<FVector> ArchNormals;
+    TArray<FVector2D> ArchUVs;
+    const auto ArchPoint = [](double Angle, double Radius, double X)
+    {
+        return FVector(X, Radius * FMath::Cos(Angle), 164 + Radius * FMath::Sin(Angle));
+    };
+    const auto ArchFace = [&](FVector A, FVector B, FVector C, FVector D, FVector Normal, double U, double NextU)
+    {
+        const int32 Base = ArchVertices.Num();
+        ArchVertices.Append({A, B, C, D});
+        ArchNormals.Append({Normal, Normal, Normal, Normal});
+        ArchUVs.Append({FVector2D(U, 0), FVector2D(U, 1), FVector2D(NextU, 1), FVector2D(NextU, 0)});
+        const bool bReverse = (((B - A) ^ (C - A)) | Normal) > 0.0;
+        if (bReverse)
+        {
+            ArchTriangles.Append({Base, Base + 2, Base + 1, Base, Base + 3, Base + 2});
+        }
+        else
+        {
+            ArchTriangles.Append({Base, Base + 1, Base + 2, Base, Base + 2, Base + 3});
+        }
+    };
+    for (int32 Step = 0; Step < ArchSteps; ++Step)
+    {
+        const double U = double(Step) / ArchSteps;
+        const double V = double(Step + 1) / ArchSteps;
+        const double A = U * UE_DOUBLE_PI;
+        const double B = V * UE_DOUBLE_PI;
+        const double Mid = (A + B) * 0.5;
+        const FVector Out(0, FMath::Cos(Mid), FMath::Sin(Mid));
+        ArchFace(ArchPoint(A, 69, 256), ArchPoint(A, 83, 256),
+            ArchPoint(B, 83, 256), ArchPoint(B, 69, 256), -FVector::ForwardVector, U, V);
+        ArchFace(ArchPoint(A, 69, 256), ArchPoint(A, 69, 282),
+            ArchPoint(B, 69, 282), ArchPoint(B, 69, 256), -Out, U, V);
+        ArchFace(ArchPoint(A, 83, 256), ArchPoint(A, 83, 282),
+            ArchPoint(B, 83, 282), ArchPoint(B, 83, 256), Out, U, V);
+    }
+    auto* Arch = CreatePart<UProceduralMeshComponent>(GetOwner(), WorkshopBackdrop, FVector::ZeroVector);
+    Arch->CreateMeshSection_LinearColor(0, ArchVertices, ArchTriangles, ArchNormals, ArchUVs, {}, {}, false);
+    Arch->SetMaterial(0, Birch);
+    Arch->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Arch->RegisterComponent();
+
+    // Flat display pieces do not enter the toy physics or interactable target list.
+    UMaterialInterface* MutedColors[] = {Red, Cream, Jade, Gold, Blue};
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(MutedColors); ++Index)
+    {
+        const double Side = Index - 2.0;
+        Plate({252, Side * 21, 226 + FMath::Abs(Side) * 3.4}, {2.6, 13, 19}, MutedColors[Index], FRotator(0, 0, Side * -12));
+    }
+    UMaterialInterface* SignSurface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/InterfaceSurface.InterfaceSurface"));
+    UFont* SignFont = LoadObject<UFont>(nullptr, TEXT("/Game/Fonts/WorkshopChinese.WorkshopChinese"));
+    const auto ExhibitSign = [&](const FVector& Location, const TCHAR* Name, FColor Color, double Width)
+    {
+        Plate(Location, {3.6, Width, 23}, Birch);
+        Plate(Location + FVector(-2.0, 0, 0), {0.7, Width - 5, 18},
+            Finish(SignSurface ? SignSurface : Paint.Get(), Color, 0.8f))->SetCastShadow(false);
+        auto* Label = CreatePart<UTextRenderComponent>(GetOwner(), WorkshopBackdrop, Location + FVector(-2.5, 0, 0),
+            FRotator(0, 180, 0));
+        if (SignFont)
+        {
+            Label->SetFont(SignFont);
+        }
+        Label->SetText(FText::FromString(Name));
+        Label->SetHorizontalAlignment(EHTA_Center);
+        Label->SetVerticalAlignment(EVRTA_TextCenter);
+        Label->SetWorldSize(8.0f);
+        Label->SetTextRenderColor(FColor(255, 242, 216));
+        Label->SetCastShadow(false);
+        Label->RegisterComponent();
+    };
+    ExhibitSign({254, -147, 184}, TEXT("童年玩具"), FColor(112, 54, 37), 76.0);
+    ExhibitSign({254, 147, 184}, TEXT("遥控赛车"), FColor(40, 74, 99), 76.0);
+    ExhibitSign({391, 0, 162}, TEXT("机关工坊"), FColor(53, 87, 69), 86.0);
+
+    // Colored wall panels tie the three displays to their furniture without adding collision.
+    Plate({257, -147, 42}, {4, 105, 80}, Red)->SetCastShadow(false);
+    Plate({257, 147, 42}, {4, 106, 80}, Blue)->SetCastShadow(false);
     for (double Side : {-1.0, 1.0})
     {
-        Cylinder(WorkshopBackdrop, {240, 32 + Side * 82, 20}, 2.45f, 40.0f, Trim);
-        Box(WorkshopBackdrop, {275, 21 + 46 * Side, 166}, {4.2, 74, 58}, Trim);
-        Box(WorkshopBackdrop, {272.5, 21 + 46 * Side, 166}, {1.0, 69, 53}, Paper);
-        Box(WorkshopBackdrop, {271.8, 21 + 46 * Side, 166}, {0.36, 45, 25}, Green)
-            ->SetRelativeRotation(FRotator(0, 0, Side * 23));
+        Plate({254, Side * 147, 81}, {8, 108, 3}, Birch)->SetCastShadow(false);
+        Plate({254, Side * 147, 6}, {8, 108, 3}, Birch)->SetCastShadow(false);
     }
-    Cylinder(WorkshopBackdrop, {252, -136, 2.9}, 13.2f, 5.8f, Trim);
-    Cylinder(WorkshopBackdrop, {252, -136, 66}, 1.1f, 130.0f, Trim);
-    const FVector2D Shade[] = {{23, 0.0}, {22.6, 1.2}, {16.4, 28.0}, {15.9, 28.1}, {22.4, 0.0}};
-    Lathe(WorkshopBackdrop, {252, -136, 123}, Shade, Paper);
+    // A stepped shelf gives the toy exhibit a readable silhouette at seated eye height.
+    Plate({159, -150, 61}, {34, 61, 11}, Birch);
+    Plate({171, -150, 72}, {12, 60, 12}, Birch);
+    Plate({168, -166, 83}, {12, 12, 10}, Red);
+    Plate({168, -146, 84}, {12, 12, 11}, Gold);
+    Plate({168, -127, 82}, {12, 12, 8}, Jade);
+    Plate({169, -133, 0.7}, {136, 89, 1.2}, Red);
+    Plate({169, 138, 0.7}, {139, 97, 1.2}, Blue);
+    Plate({134, -147, 52}, {110, 63, 6}, Birch);
+    Plate({151, 147, 51}, {102, 64, 43}, Blue);
+    Plate({151, 147, 75}, {114, 73, 5}, Birch);
+    Plate({151, 147, 78}, {103, 62, 1.4}, Asphalt);
+    Plate({151, 147, 79}, {44, 24, 1.1}, Jade);
+    for (double Side : {-1.0, 1.0})
+    {
+        Cylinder(WorkshopBackdrop, {104, -147 + Side * 25, 25}, 4.0f, 50.0f, Birch);
+        Cylinder(WorkshopBackdrop, {164, -147 + Side * 25, 25}, 4.0f, 50.0f, Birch);
+        Plate({151, 147 + Side * 29, 80}, {98, 3.4, 3.0}, Cream);
+        Plate({151 + Side * 51, 147, 80}, {3.4, 58, 3.0}, Red);
+    }
+    for (int32 Tile = 0; Tile < 4; ++Tile)
+    {
+        Plate({141.0 + (Tile / 2) * 5.0, 124.5 + (Tile % 2) * 5.0, 78.8},
+            {5.0, 5.0, 0.3}, Tile == 0 || Tile == 3 ? Cream : Asphalt)->SetCastShadow(false);
+    }
+    ParkDisplayCar = Pivot({193, 147, 82}, WorkshopBackdrop);
+    Box(ParkDisplayCar, FVector::ZeroVector, {14, 7, 4}, Red);
+    Box(ParkDisplayCar, {-1, 0, 3}, {7, 6, 3}, Cream);
+    for (double Side : {-1.0, 1.0})
+    {
+        Box(ParkDisplayCar, {4.5, Side * 3.5, -1.1}, {3.3, 1.7, 3.4}, Asphalt);
+        Box(ParkDisplayCar, {-4.5, Side * 3.5, -1.1}, {3.3, 1.7, 3.4}, Asphalt);
+    }
+    Cylinder(WorkshopBackdrop, {103, -137, 62}, 6.2f, 11.0f, Red, FRotator(0, 0, 90));
+    Cylinder(WorkshopBackdrop, {103, -131, 62}, 5.1f, 1.0f, Gold, FRotator(0, 0, 90));
+    Cylinder(WorkshopBackdrop, {127, -148, 60}, 8.0f, 6.0f, Jade);
+    Cylinder(WorkshopBackdrop, {127, -148, 65}, 1.6f, 8.0f, Birch);
+    Plate({153, -142, 62}, {13, 13, 13}, Asphalt);
+    Plate({153, -142, 68.6}, {11, 11, 0.5}, Gold);
+    Plate({146.4, -142, 62}, {0.5, 11, 11}, Red);
+    Plate({153, -135.4, 62}, {11, 0.5, 11}, Blue);
+    Plate({325, 0, 64}, {94, 123, 5}, Birch);
+    Plate({325, 0, 30}, {61, 112, 64}, Birch);
+    for (int32 Band = 0; Band < UE_ARRAY_COUNT(MutedColors); ++Band)
+    {
+        UInstancedStaticMeshComponent* Tiles = CreatePart<UInstancedStaticMeshComponent>(GetOwner(), WorkshopBackdrop, FVector::ZeroVector);
+        Tiles->SetStaticMesh(CubeMesh);
+        Tiles->SetMaterial(0, MutedColors[Band]);
+        Tiles->SetCastShadow(false);
+        Tiles->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Tiles->RegisterComponent();
+        for (int32 Tile = 0; Tile < 9; ++Tile)
+        {
+            const double Angle = Tile * 0.27;
+            const double Radius = 17.0 + Band * 6.2;
+            Tiles->AddInstance(FTransform(FRotator(0, FMath::RadiansToDegrees(Angle), 0),
+                FVector(324 + Radius * FMath::Cos(Angle), Radius * FMath::Sin(Angle) - 18, 70.5), FVector(0.020, 0.045, 0.080)));
+        }
+    }
+    BuildParkStars();
+}
+
+void UChildlikeToyScene::BuildParkStars()
+{
+    UMaterialInterface* Interface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/InterfaceSurface.InterfaceSurface"));
+    ParkStarMaterial = Finish(Interface ? Interface : Paint.Get(), FColor(255, 188, 80), 0.72f);
+    ParkStarFocusMaterial = Finish(Interface ? Interface : Paint.Get(), FColor(255, 237, 167), 0.72f);
+
+    constexpr int32 Points = 10;
+    TArray<FVector> Vertices{FVector::ZeroVector};
+    TArray<int32> Triangles;
+    for (int32 Point = 0; Point < Points; ++Point)
+    {
+        const double Angle = UE_DOUBLE_TWO_PI * Point / Points;
+        const double Radius = Point % 2 == 0 ? 6.2 : 2.9;
+        Vertices.Emplace(0, Radius * FMath::Sin(Angle), Radius * FMath::Cos(Angle));
+        const int32 Next = (Point + 1) % Points + 1;
+        Triangles.Append({0, Point + 1, Next, 0, Next, Point + 1});
+    }
+    TArray<FVector> Normals;
+    Normals.Init(-FVector::ForwardVector, Vertices.Num());
+
+    TArray<FVector> HaloVertices;
+    TArray<int32> HaloTriangles;
+    TArray<FVector> HaloNormals;
+    constexpr int32 HaloSegments = 40;
+    for (int32 Segment = 0; Segment < HaloSegments; ++Segment)
+    {
+        // Leave four gaps so the ring reads as a cue rather than another toy.
+        if (Segment % 10 >= 8)
+        {
+            continue;
+        }
+        const double A = UE_DOUBLE_TWO_PI * Segment / HaloSegments;
+        const double B = UE_DOUBLE_TWO_PI * (Segment + 1) / HaloSegments;
+        const int32 Base = HaloVertices.Num();
+        HaloVertices.Append({
+            FVector(-0.3, 8.0 * FMath::Sin(A), 8.0 * FMath::Cos(A)),
+            FVector(-0.3, 8.6 * FMath::Sin(A), 8.6 * FMath::Cos(A)),
+            FVector(-0.3, 8.6 * FMath::Sin(B), 8.6 * FMath::Cos(B)),
+            FVector(-0.3, 8.0 * FMath::Sin(B), 8.0 * FMath::Cos(B))});
+        HaloTriangles.Append({Base, Base + 1, Base + 2, Base, Base + 2, Base + 3,
+            Base + 2, Base + 1, Base, Base + 3, Base + 2, Base});
+    }
+    HaloNormals.Init(-FVector::ForwardVector, HaloVertices.Num());
+
+    // Keep the displays outside the board silhouette and within seated viewing range.
+    const FVector Locations[ParkStarCount] = {{148, -116, 101}, {151, 110, 119}, {220, 85, 202}};
+    const FColor HaloColors[ParkStarCount] = {FColor(255, 148, 134), FColor(126, 231, 204), FColor(165, 194, 255)};
+    for (int32 Index = 0; Index < ParkStarCount; ++Index)
+    {
+        auto* Star = CreatePart<UProceduralMeshComponent>(GetOwner(), WorkshopBackdrop, Locations[Index]);
+        Star->CreateMeshSection_LinearColor(0, Vertices, Triangles, Normals, {}, {}, {}, false);
+        Star->CreateMeshSection_LinearColor(1, HaloVertices, HaloTriangles, HaloNormals, {}, {}, {}, false);
+        Star->SetMaterial(0, ParkStarMaterial);
+        Star->SetMaterial(1, Finish(Interface ? Interface : Paint.Get(), HaloColors[Index], 0.72f));
+        Star->SetMeshSectionVisible(1, false);
+        Star->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Star->SetCastShadow(false);
+        Star->SetVisibility(false);
+        Star->RegisterComponent();
+        ParkStars.Add(Star);
+    }
+}
+
+FVector UChildlikeToyScene::GetParkStarCenter(int32 Index) const
+{
+    return ParkStars.IsValidIndex(Index) ? ParkStars[Index]->GetComponentLocation() : FVector::ZeroVector;
+}
+
+int32 UChildlikeToyScene::FindParkStar(const FVector& Origin, const FVector& Direction, uint8 Collected, double MaxDepth) const
+{
+    int32 Best = INDEX_NONE;
+    for (int32 Index = 0; Index < ParkStars.Num(); ++Index)
+    {
+        if ((Collected & (1u << Index)) != 0)
+        {
+            continue;
+        }
+        const FVector Offset = GetParkStarCenter(Index) - Origin;
+        const double Depth = Offset | Direction;
+        const double Radius = FMath::Clamp(Depth * 0.043, 8.0, 12.0);
+        if (Depth > 0.0 && Depth < MaxDepth && (Offset - Direction * Depth).SizeSquared() <= FMath::Square(Radius))
+        {
+            MaxDepth = Depth;
+            Best = Index;
+        }
+    }
+    return Best;
+}
+
+void UChildlikeToyScene::UpdateParkDisplay(bool bShow, uint8 Collected, int32 Focused)
+{
+    const double Time = GetWorld()->GetTimeSeconds();
+    if (bShow && ParkDisplayCar)
+    {
+        double Sin, Cos;
+        FMath::SinCos(&Sin, &Cos, Time * 0.88);
+        ParkDisplayCar->SetRelativeLocationAndRotation(FVector(151 + 42 * Cos, 147 + 22 * Sin, 82),
+            FVector(-42 * Sin, 22 * Cos, 0).Rotation());
+    }
+    for (int32 Index = 0; Index < ParkStars.Num(); ++Index)
+    {
+        auto* Star = ParkStars[Index].Get();
+        const bool bVisible = bShow && (Collected & (1u << Index)) == 0;
+        if (Star->IsVisible() != bVisible)
+        {
+            Star->SetVisibility(bVisible);
+        }
+        if (bVisible)
+        {
+            const bool bFocused = Index == Focused;
+            if (Star->IsMeshSectionVisible(1) != bFocused)
+            {
+                Star->SetMeshSectionVisible(1, bFocused);
+            }
+            UMaterialInterface* Material = bFocused ? ParkStarFocusMaterial.Get() : ParkStarMaterial.Get();
+            if (Star->GetMaterial(0) != Material)
+            {
+                Star->SetMaterial(0, Material);
+            }
+            const double Wave = FMath::Sin(Time * 1.9 + Index * 2.1);
+            Star->SetRelativeRotation(FRotator(0, 0, Wave * 11.0));
+            Star->SetRelativeScale3D(FVector(bFocused ? 1.22 : 1.0 + Wave * 0.06));
+        }
+    }
 }
 
 void UChildlikeToyScene::BuildTabletop(UMaterialInterface* Wood)

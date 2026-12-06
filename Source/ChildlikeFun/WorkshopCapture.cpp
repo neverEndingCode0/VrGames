@@ -12,6 +12,7 @@
 #include "Misc/Parse.h"
 #include "ProceduralMeshComponent.h"
 #include "ToyScene.h"
+#include "WorkshopProgress.h"
 
 void AWorkshopGameMode::UpdateCapture(float Dt)
 {
@@ -56,6 +57,28 @@ void AWorkshopGameMode::UpdateCapture(float Dt)
         }
     }
 
+    if (FParse::Param(FCommandLine::Get(), TEXT("ChildlikeCaptureMelody")))
+    {
+        View(FVector(-65, 0, 150), FVector(156, 0, 132));
+        if (CaptureFrame == 0)
+        {
+            Pawn->Journey->ParkStars = UChildlikeToyScene::AllParkStars;
+            Pawn->StartParkMelody(*Toys, 3);
+        }
+        Pawn->UpdatePlayCard(*Toys, Dt);
+        if (CaptureFrame == 64)
+        {
+            FPlatformMisc::RequestExit(false);
+            return;
+        }
+        if (CaptureFrame == 24 || CaptureFrame == 40 || CaptureFrame == 56)
+        {
+            const FString Path = CaptureDirectory / FString::Printf(TEXT("melody-%02d.png"), CaptureFrame);
+            FScreenshotRequest::RequestScreenshot(Path, false, false);
+        }
+        ++CaptureFrame;
+        return;
+    }
     if (CaptureFrame < TableEnd)
     {
         View(FVector(28.0, -18.0 + 0.55 * CaptureFrame, 146.0), FVector(137.0, 0.0, 94.0));

@@ -33,7 +33,7 @@ int32 AWorkshopPawn::UpdateBuilderAim(UChildlikeToyScene& Toys, double& Depth, F
             && Toys.GetShowcaseStage() == EShowcaseStage::Ready)
         {
             const FVector Button = Toys.GetShowcaseButtonLocation();
-            const FVector Delta = Button - Camera->GetComponentLocation();
+            const FVector Delta = Button - InteractionOrigin;
             const FVector Forward = InteractionDirection;
             const double AlongView = Delta | Forward;
             if (AlongView > 0.0 && AlongView < 245.0
@@ -55,7 +55,7 @@ int32 AWorkshopPawn::UpdateBuilderAim(UChildlikeToyScene& Toys, double& Depth, F
 
     bBuildPoseValid = false;
     FHitResult Hit;
-    const bool bLooking = Toys.TraceBuildRoom(Camera->GetComponentLocation(), InteractionDirection, Hit);
+    const bool bLooking = Toys.TraceBuildRoom(InteractionOrigin, InteractionDirection, Hit);
     if (BuilderPanel == EBuilderPanel::Placing && bLooking && Hit.Distance < (bBuildLineStarted ? 475.0 : 360.0)
         && Hit.ImpactNormal.Z >= 0.72
         && Hit.GetComponent() && !Hit.GetComponent()->IsSimulatingPhysics())

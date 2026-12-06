@@ -19,6 +19,8 @@
     { "Name": "AutomationTestToolset", "Enabled": true, "TargetAllowList": ["Editor"] },
     { "Name": "SlateInspectorToolset", "Enabled": true, "TargetAllowList": ["Editor"] },
     { "Name": "OpenXR", "Enabled": true, "PlatformAllowList": ["Android", "Win64", "Linux", "Mac"] },
+    { "Name": "OpenXREyeTracker", "Enabled": true, "PlatformAllowList": ["Android"] },
+    { "Name": "AndroidPermission", "Enabled": true, "PlatformAllowList": ["Android"] },
     { "Name": "OpenXRHandTracking", "Enabled": true, "PlatformAllowList": ["Android"] },
     { "Name": "PICOController", "Enabled": true, "PlatformAllowList": ["Android"] },
     { "Name": "PICOOpenXR", "Enabled": true, "PlatformAllowList": ["Android", "Mac"] }

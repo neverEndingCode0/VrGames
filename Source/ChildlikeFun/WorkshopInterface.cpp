@@ -11,8 +11,13 @@
 #include "MotionControllerComponent.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
+#include "TimerManager.h"
 #include "ToyScene.h"
 #include "WorkshopProgress.h"
+
+#if PLATFORM_ANDROID
+#include "EyeTrackerFunctionLibrary.h"
+#endif
 
 namespace
 {
@@ -22,6 +27,15 @@ constexpr FColor Cream(250, 239, 213);
 constexpr FColor Copper(245, 189, 104);
 constexpr FColor Mint(150, 239, 202);
 constexpr FColor Muted(194, 203, 201);
+constexpr FColor ParkInk(38, 37, 32);
+constexpr FColor ParkTiles[] = {
+    FColor(239, 193, 112), FColor(223, 150, 128), FColor(172, 193, 145),
+    FColor(166, 191, 207), FColor(194, 164, 190), FColor(237, 168, 111)
+};
+constexpr float ParkNotes[] = {0.84f, 1.06f, 1.26f};
+static_assert(UE_ARRAY_COUNT(ParkNotes) == UChildlikeToyScene::ParkStarCount);
+constexpr const TCHAR* ParkHints[] = {TEXT("看看九处游乐设施"), TEXT("玩具挑战 · 全屋接力"), TEXT("三圈计时 · 左右转向"), TEXT("试试四件玩具"),
+    TEXT("放球看连锁"), TEXT("补牌接力"), TEXT("摆放骨牌和木板")};
 constexpr double PlaybackMenuTimeout = 3.5;
 
 void SetCaption(UTextRenderComponent& Label, const FString& Caption)
@@ -42,10 +56,10 @@ UMaterialInstanceDynamic* Tint(UStaticMeshComponent& Plate, FColor Color)
     return Material;
 }
 
-FVector CardHalfExtent(const FQuat& Rotation, bool bTab)
+FVector CardHalfExtent(const FQuat& Rotation, bool bTab, bool bPark)
 {
     return Rotation.GetRightVector().GetAbs() * (bTab ? 13.5 : 31.0)
-        + Rotation.GetUpVector().GetAbs() * (bTab ? 3.5 : 16.5) + FVector(1.5);
+        + Rotation.GetUpVector().GetAbs() * (bTab ? 3.5 : bPark ? 27.0 : 16.5) + FVector(1.5);
 }
 }
 
@@ -129,7 +143,10 @@ void AWorkshopPawn::InitializeInterface()
         }
     }
     Tint(*ToyLabelPlate, FColor(20, 27, 28));
-    Tint(*CardBackground, FColor(24, 31, 33));
+    UMaterialInterface* BoardBase = CardBackground->GetMaterial(0);
+    StandardBoardMaterial = Tint(*CardBackground, FColor(24, 31, 33));
+    CardBackground->SetMaterial(0, BoardBase);
+    ParkBoardMaterial = Tint(*CardBackground, FColor(51, 79, 65));
     Tint(*CardAccent, Copper);
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(ConfirmSparks); ++Index)
     {
@@ -145,6 +162,11 @@ void AWorkshopPawn::InitializeInterface()
     DisabledButtonMaterial = Tint(*CardButtons[0], FColor(37, 44, 45));
     CardButtons[0]->SetMaterial(0, Base);
     FeaturedButtonMaterial = Tint(*CardButtons[0], FColor(29, 106, 89));
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(ParkTileMaterials); ++Index)
+    {
+        CardButtons[0]->SetMaterial(0, Base);
+        ParkTileMaterials[Index] = Tint(*CardButtons[0], ParkTiles[Index]);
+    }
 
     const TCHAR* SoundNames[] = {TEXT("Touch"), TEXT("Progress"), TEXT("Clear"), TEXT("Miss"), TEXT("Bell")};
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(FeedbackSounds); ++Index)
@@ -158,12 +180,171 @@ void AWorkshopPawn::InitializeInterface()
     FeedbackAttenuation->Attenuation.FalloffDistance = 235.0f;
 }
 
-void AWorkshopPawn::PlayFeedback(EFeedback Feedback, const FVector& Location) const
+void AWorkshopPawn::PlayFeedback(EFeedback Feedback, const FVector& Location, float Pitch) const
 {
     if (USoundBase* Sound = FeedbackSounds[int32(Feedback)])
     {
-        UGameplayStatics::PlaySoundAtLocation(this, Sound, Location, 0.72f, 1.0f, 0.0f, FeedbackAttenuation);
+        UGameplayStatics::PlaySoundAtLocation(this, Sound, Location, 0.72f, Pitch, 0.0f, FeedbackAttenuation);
     }
+}
+
+void AWorkshopPawn::PlayParkChime(const FVector& Location)
+{
+    GetWorldTimerManager().ClearTimer(ParkChimeTimer);
+    PlayFeedback(EFeedback::Bell, Location, ParkNotes[0]);
+    const FTimerDelegate NextNote = FTimerDelegate::CreateWeakLambda(this, [this, Location, Note = 1]() mutable
+    {
+        if (bPlayCardVisible && PlayCardLayout == EPlayCardLayout::Park && Note < UE_ARRAY_COUNT(ParkNotes))
+        {
+            PlayFeedback(EFeedback::Bell, Location, ParkNotes[Note++]);
+            if (Note < UE_ARRAY_COUNT(ParkNotes))
+            {
+                return;
+            }
+        }
+        GetWorldTimerManager().ClearTimer(ParkChimeTimer);
+    });
+    GetWorldTimerManager().SetTimer(ParkChimeTimer, NextNote, 0.19f, true);
+}
+
+void AWorkshopPawn::CollectParkStar(UChildlikeToyScene& Toys, int32 Index)
+{
+    if (Index < 0 || Index >= UChildlikeToyScene::ParkStarCount
+        || GetPlayCardLayout(Toys, GetWorld()->GetTimeSeconds()) != EPlayCardLayout::Park)
+    {
+        return;
+    }
+    if (!ParkMelody.IsEmpty())
+    {
+        if (ParkMelodyStartedAt >= 0.0)
+        {
+            return;
+        }
+        if (Index != ParkMelody[ParkMelodyCorrect])
+        {
+            ParkMelody.Reset();
+            ParkMelodyResult = TEXT("音符接错了 · 再试一次");
+            return;
+        }
+        PlayFeedback(EFeedback::Bell, Toys.GetParkStarCenter(Index), ParkNotes[Index]);
+        if (++ParkMelodyCorrect == ParkMelody.Num())
+        {
+            if (ParkMelody.Num() < 5)
+            {
+                StartParkMelody(Toys, ParkMelody.Num() + 1);
+            }
+            else
+            {
+                ParkMelody.Reset();
+                ParkMelodyResult = TEXT("三轮全对 · 星光合奏完成");
+                PlayParkChime(Toys.GetParkStarCenter(Index));
+            }
+        }
+        return;
+    }
+    const uint8 Bit = 1u << Index;
+    if ((Journey->ParkStars & Bit) != 0)
+    {
+        return;
+    }
+    Journey->ParkStars |= Bit;
+    SaveJourney();
+    const FVector Location = Toys.GetParkStarCenter(Index);
+    Toys.UpdateParkDisplay(true, Journey->ParkStars);
+    if (Journey->ParkStars == UChildlikeToyScene::AllParkStars)
+    {
+        PlayParkChime(Location);
+    }
+    else
+    {
+        PlayFeedback(EFeedback::Bell, Location, ParkNotes[Index]);
+    }
+}
+
+void AWorkshopPawn::StartParkMelody(UChildlikeToyScene& Toys, int32 Length)
+{
+    GetWorldTimerManager().ClearTimer(ParkChimeTimer);
+    if (ParkMelody.Num() != Length)
+    {
+        ParkMelody.Reset();
+        for (int32 Step = 0; Step < Length; ++Step)
+        {
+            const int32 Previous = ParkMelody.IsEmpty() ? INDEX_NONE : ParkMelody.Last();
+            const int32 First = FMath::RandRange(0, UChildlikeToyScene::ParkStarCount - 1);
+            ParkMelody.Add(First == Previous ? (First + FMath::RandRange(1, 2)) % UChildlikeToyScene::ParkStarCount : First);
+        }
+    }
+    ParkMelodyStartedAt = GetWorld()->GetTimeSeconds() + 0.8;
+    ParkMelodyLastNote = INDEX_NONE;
+    ParkMelodyCorrect = 0;
+    ParkMelodyResult.Reset();
+    Toys.UpdateParkDisplay(true, 0);
+}
+
+int32 AWorkshopPawn::UpdateParkMelody(UChildlikeToyScene& Toys, double Now)
+{
+    if (ParkMelody.IsEmpty() || ParkMelodyStartedAt < 0.0 || Now < ParkMelodyStartedAt)
+    {
+        return INDEX_NONE;
+    }
+    constexpr double BeatSeconds = 0.72;
+    const double Elapsed = Now - ParkMelodyStartedAt;
+    const int32 Step = FMath::FloorToInt(Elapsed / BeatSeconds);
+    if (!ParkMelody.IsValidIndex(Step))
+    {
+        ParkMelodyStartedAt = -1.0;
+        return INDEX_NONE;
+    }
+    const int32 Star = ParkMelody[Step];
+    if (Step != ParkMelodyLastNote)
+    {
+        ParkMelodyLastNote = Step;
+        PlayFeedback(EFeedback::Bell, Toys.GetParkStarCenter(Star), ParkNotes[Star]);
+    }
+    return Elapsed - Step * BeatSeconds < 0.50 ? Star : INDEX_NONE;
+}
+
+FString AWorkshopPawn::ParkMelodyHint() const
+{
+    if (ParkMelody.IsEmpty())
+    {
+        return ParkMelodyResult;
+    }
+    const int32 Round = ParkMelody.Num() - 2;
+    return ParkMelodyStartedAt >= 0.0
+        ? FString::Printf(TEXT("第 %d 轮 · 记住亮起的顺序"), Round)
+        : FString::Printf(TEXT("第 %d 轮 · 回奏 %d / %d"), Round, ParkMelodyCorrect, ParkMelody.Num());
+}
+
+void AWorkshopPawn::UpdateParkHint(int32 FocusedTile, const FString& DefaultHint, double Now)
+{
+    if (const FString MelodyHint = ParkMelodyHint(); !MelodyHint.IsEmpty())
+    {
+        SetCaption(*CardDetail, MelodyHint);
+        return;
+    }
+    if (FocusedTile != ParkPreviewTile)
+    {
+        ParkPreviewTile = FocusedTile;
+        ParkPreviewSince = Now;
+    }
+    if (FocusedTile != INDEX_NONE && Now - ParkPreviewSince >= 0.14)
+    {
+        if (FocusedTile < UE_ARRAY_COUNT(ParkHints))
+        {
+            SetCaption(*CardDetail, ParkHints[FocusedTile]);
+        }
+        else if (Journey->ParkStars != UChildlikeToyScene::AllParkStars)
+        {
+            SetCaption(*CardDetail, bEmulatorGaze ? TEXT("瞄准星星 · 左键收下") : TEXT("看向星星再捏一下"));
+        }
+        else
+        {
+            SetCaption(*CardDetail, DefaultHint);
+        }
+        return;
+    }
+    SetCaption(*CardDetail, DefaultHint);
 }
 
 AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlikeToyScene& Toys, bool bBusy) const
@@ -204,7 +385,7 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
         Card.Add(Toys.GetShowcaseName(EShowcaseLayout::Waves), EPlayAction::ShowcaseChoose, true, int32(EShowcaseLayout::Waves));
         Card.Add(Toys.GetShowcaseName(EShowcaseLayout::Stars), EPlayAction::ShowcaseChoose, true, int32(EShowcaseLayout::Stars));
         Card.Add(Toys.GetShowcaseName(EShowcaseLayout::Echo), EPlayAction::ShowcaseChoose, true, int32(EShowcaseLayout::Echo));
-        Card.Add(TEXT("返回"), EPlayAction::BuilderExit);
+        Card.Add(TEXT("回主页"), EPlayAction::BuilderExit);
         return Card;
     }
     if (BuilderPanel == EBuilderPanel::Showcase)
@@ -298,6 +479,10 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
             Card.Add(TEXT("重摆"), EPlayAction::ShowcaseReset);
         }
         Card.Add(bJourneyActive ? TEXT("回主页") : TEXT("模板"), bJourneyActive ? EPlayAction::LeaveJourney : EPlayAction::BuilderExit);
+        if (!bJourneyActive && Card.Choices.Num() < UE_ARRAY_COUNT(CardButtons))
+        {
+            Card.Add(TEXT("回主页"), EPlayAction::ReturnToPark);
+        }
         return Card;
     }
     if (BuilderPanel != EBuilderPanel::Closed)
@@ -412,7 +597,7 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
             break;
         default: break;
         }
-        Card.Add(bJourneyActive ? TEXT("回主页") : TEXT("退出"), bJourneyActive ? EPlayAction::LeaveJourney : EPlayAction::LeaveChain);
+        Card.Add(TEXT("回主页"), bJourneyActive ? EPlayAction::LeaveJourney : EPlayAction::LeaveChain);
         return Card;
     }
     const EPhase Phase = Trials.Phase;
@@ -448,15 +633,20 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
     {
         Card.Title = TEXT("童年乐园");
         const bool bStarted = Journey->Chapter != EWorkshopChapter::Toys || Journey->NextToyRound > 0;
-        Card.Detail = bEmulatorGaze ? bPointerAim ? TEXT("鼠标瞄准，左键确认") : TEXT("注视确认 · 鼠标用眼手模式")
-            : TEXT("瞄准按 A，或伸手捏取");
+        Card.Detail = bJourneySaveFailed ? TEXT("进度待保存")
+            : bEmulatorGaze ? TEXT("鼠标瞄准 · 左键确认") : TEXT("瞄准 · 捏一下");
+        Card.Add(TEXT("游乐园预览"), EPlayAction::ExploreOutdoorPark);
         Card.Add(Journey->Chapter == EWorkshopChapter::Complete ? TEXT("查看通关") : bStarted ? TEXT("继续游玩") : TEXT("开始游玩"),
             EPlayAction::ResumeJourney);
-        Card.Add(TEXT("机关模板"), EPlayAction::StartShowcase);
-        Card.Add(TEXT("自由搭建"), EPlayAction::StartBuilder);
-        Card.Add(TEXT("多米诺连锁"), EPlayAction::StartChain);
-        Card.Add(TEXT("四项挑战"), EPlayAction::StartTrials);
         Card.Add(TEXT("遥控赛车"), EPlayAction::StartRace);
+        Card.Add(TEXT("四项挑战"), EPlayAction::StartTrials);
+        Card.Add(TEXT("机关模板"), EPlayAction::StartShowcase);
+        Card.Add(TEXT("多米诺连锁"), EPlayAction::StartChain);
+        Card.Add(TEXT("自由搭建"), EPlayAction::StartBuilder);
+        const bool bChimeUnlocked = Journey->ParkStars == UChildlikeToyScene::AllParkStars;
+        Card.Add(!bChimeUnlocked ? TEXT("星星铃") : ParkMelody.IsEmpty() ? TEXT("星光合奏")
+            : ParkMelodyStartedAt >= 0.0 ? TEXT("听星星唱") : TEXT("再听一遍"),
+            EPlayAction::PlayParkChime, bChimeUnlocked && ParkMelodyStartedAt < 0.0);
         return Card;
     }
 
@@ -600,7 +790,7 @@ int32 AWorkshopPawn::FindAimedToy(const UChildlikeToyScene& Toys, double& Depth)
         return INDEX_NONE;
     }
 
-    const FVector Eye = Camera->GetComponentLocation();
+    const FVector Eye = InteractionOrigin;
     const FVector Forward = InteractionDirection;
     constexpr double AimRadii[] = {8.8, 9.4, 13.8, 9.1};
     double Best = 1.0;
@@ -652,7 +842,7 @@ AWorkshopPawn::EPlayAction AWorkshopPawn::GetPrimaryToyAction(const UChildlikeTo
 int32 AWorkshopPawn::FindCubeFace(const UChildlikeToyScene& Toys) const
 {
     const FTransform Cube = Toys.GetCubePose();
-    const FVector Origin = Cube.InverseTransformPosition(Camera->GetComponentLocation());
+    const FVector Origin = Cube.InverseTransformPosition(InteractionOrigin);
     const FVector Ray = Cube.InverseTransformVector(InteractionDirection);
     double Nearest = TNumericLimits<double>::Max();
     int32 Result = INDEX_NONE;
@@ -678,7 +868,20 @@ int32 AWorkshopPawn::FindCubeFace(const UChildlikeToyScene& Toys) const
 
 void AWorkshopPawn::UpdateInteractionAim()
 {
+    InteractionOrigin = Camera->GetComponentLocation();
     InteractionDirection = Camera->GetForwardVector();
+    bEyeAim = false;
+#if PLATFORM_ANDROID
+    FEyeTrackerGazeData Gaze;
+    if (bUsingXR && !bEmulatorGaze && !bSimulatingHands && UEyeTrackerFunctionLibrary::GetGazeData(Gaze)
+        && Gaze.ConfidenceValue > 0.5f && !Gaze.GazeOrigin.ContainsNaN() && !Gaze.GazeDirection.ContainsNaN()
+        && !Gaze.GazeDirection.IsNearlyZero())
+    {
+        bEyeAim = true;
+        InteractionOrigin = Gaze.GazeOrigin;
+        InteractionDirection = Gaze.GazeDirection.GetSafeNormal();
+    }
+#endif
     const bool bWasPointer = bPointerAim;
     const bool bWasScreenPointer = bScreenPointerActive;
     bPointerAim = false;
@@ -749,8 +952,14 @@ AWorkshopPawn::EPlayCardLayout AWorkshopPawn::GetPlayCardLayout(const UChildlike
         return Now < PlaybackMenuUntil ? EPlayCardLayout::PlaybackPanel : EPlayCardLayout::PlaybackTab;
     }
     const bool bShowcaseResult = bShowcase && (Stage == EShowcaseStage::Rung || Stage == EShowcaseStage::Stalled);
-    return bShowcaseResult || Toys.IsRaceOpen() || ChainStage == EChainStage::Rung || ChainStage == EChainStage::Missed
-        || BuilderPanel == EBuilderPanel::TestResults ? EPlayCardLayout::PlaybackPanel : EPlayCardLayout::Standard;
+    if (bShowcaseResult || Toys.IsRaceOpen() || ChainStage == EChainStage::Rung || ChainStage == EChainStage::Missed
+        || BuilderPanel == EBuilderPanel::TestResults)
+    {
+        return EPlayCardLayout::PlaybackPanel;
+    }
+    const bool bPark = BuilderPanel == EBuilderPanel::Closed && ChainStage == EChainStage::Closed
+        && Trials.Phase == EPhase::Free && !bJourneySummary && HeldToy == INDEX_NONE && !bEmulatorTableCar;
+    return bPark ? EPlayCardLayout::Park : EPlayCardLayout::Standard;
 }
 
 void AWorkshopPawn::CollapsePlaybackMenu()
@@ -763,8 +972,19 @@ void AWorkshopPawn::CollapsePlaybackMenu()
 void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
 {
     UpdateInteractionAim();
+    const double Now = GetWorld()->GetTimeSeconds();
+    const EPlayCardLayout Layout = GetPlayCardLayout(Toys, Now);
+    const bool bPark = Layout == EPlayCardLayout::Park && (!bSimulatingHands || bEmulatorGaze);
+    if (!bPark && !ParkMelody.IsEmpty())
+    {
+        ParkMelody.Reset();
+        ParkMelodyStartedAt = -1.0;
+    }
+    const int32 MelodyStar = bPark ? UpdateParkMelody(Toys, Now) : INDEX_NONE;
+    const uint8 HiddenStars = ParkMelody.IsEmpty() ? Journey->ParkStars : 0;
     const FTransform View = Camera->GetComponentTransform();
     const FVector Eye = View.GetLocation();
+    const FVector AimOrigin = InteractionOrigin;
     const FVector Forward = InteractionDirection;
     double Depth = 208.0;
     const int32 Toy = FindAimedToy(Toys, Depth);
@@ -783,9 +1003,10 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
 #endif
     FString WorldCaption;
     FVector WorldLabelLocation;
-    const auto Hits = [Eye, Forward](const FVector& Center, double Radius)
+    int32 ParkStar = INDEX_NONE;
+    const auto Hits = [AimOrigin, Forward](const FVector& Center, double Radius)
     {
-        const FVector Delta = Center - Eye;
+        const FVector Delta = Center - AimOrigin;
         const double At = Delta | Forward;
         return At > 0.0 && At < 265.0 && (Delta - At * Forward).SizeSquared() < FMath::Square(Radius);
     };
@@ -794,7 +1015,7 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
         Key = Id;
         AimedAction = bBusy ? EPlayAction::None : Action;
         AimedActionToy = Target;
-        Depth = ((Center - Eye) | Forward) - 5.0;
+        Depth = ((Center - AimOrigin) | Forward) - 5.0;
         WorldCaption = MoveTemp(Text);
         WorldLabelLocation = Center + FVector(0, 0, 12.5);
     };
@@ -804,7 +1025,7 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
     }
     else if (ChainStage == EChainStage::SetBridge)
     {
-        const int32 Slot = FindBridgeSlot(Toys, Eye, Forward);
+        const int32 Slot = FindBridgeSlot(Toys, AimOrigin, Forward);
         Toys.HighlightBridgeSlot(Slot);
         if (Slot != INDEX_NONE)
         {
@@ -828,13 +1049,21 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
             ShowWorldAction(Primary, Face, 10 + Active, Center, MoveTemp(Text));
         }
     }
+    if (bPark && !bBusy && ParkMelodyStartedAt < 0.0)
+    {
+        ParkStar = Toys.FindParkStar(AimOrigin, Forward, HiddenStars, Toy == INDEX_NONE ? 310.0 : Depth);
+        if (ParkStar != INDEX_NONE)
+        {
+            ShowWorldAction(EPlayAction::CollectParkStar, ParkStar, 60 + ParkStar, Toys.GetParkStarCenter(ParkStar),
+                !ParkMelody.IsEmpty() ? TEXT("星星 · 回奏音符")
+                    : bEmulatorGaze ? TEXT("星星 · 左键收下") : TEXT("星星 · 捏一下收下"));
+        }
+    }
     if (!bSimulatingHands || bEmulatorGaze || bControllingRace)
     {
-        const double Now = GetWorld()->GetTimeSeconds();
-        const EPlayCardLayout Layout = GetPlayCardLayout(Toys, Now);
         const bool bLayoutChanged = Layout != PlayCardLayout;
         const bool bTab = Layout == EPlayCardLayout::PlaybackTab;
-        const bool bAtEdge = Layout != EPlayCardLayout::Standard;
+        const bool bAtEdge = bTab || Layout == EPlayCardLayout::PlaybackPanel;
         if (bLayoutChanged && bTab)
         {
             CollapsePlaybackMenu();
@@ -851,7 +1080,8 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
         const FRotator Angles = View.Rotator();
         // Only the collapsed tab follows the programmed camera. An open card stays where it was placed.
         const bool bTrackPlaybackView = bTab && bShowcase && IsFollowingShowcase() && FollowRoom != INDEX_NONE;
-        const FQuat CardView = bTrackPlaybackView ? FRotator(ViewPitch + FollowHeadPitch, FollowYaw, 0).Quaternion()
+        const FQuat CardView = bPark ? FRotator(0, Angles.Yaw, 0).Quaternion()
+            : bTrackPlaybackView ? FRotator(ViewPitch + FollowHeadPitch, FollowYaw, 0).Quaternion()
             : bAtEdge ? FRotator(Angles.Pitch, Angles.Yaw, 0).Quaternion()
             : bFollowViewPitch ? FRotator(FMath::Clamp(Angles.Pitch, -47.0, 15.0), Angles.Yaw, 0).Quaternion()
             : bKeepCardAboveTable ? FRotator(0, Angles.Yaw, 0).Quaternion() : View.GetRotation();
@@ -859,19 +1089,20 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
         const FQuat PanelRotation = PlayCard->GetComponentQuat();
         const double PreviousScale = PlayCard->GetComponentScale().X;
         const FVector Offset = View.InverseTransformPositionNoScale(CardLocation);
-        const FVector ViewExtent = CardHalfExtent(View.GetRotation().Inverse() * PanelRotation, bTab) * PreviousScale;
+        const FVector ViewExtent = CardHalfExtent(View.GetRotation().Inverse() * PanelRotation, bTab, bPark) * PreviousScale;
         const double FarDepth = Offset.X + ViewExtent.X;
         const bool bOutOfView = FarDepth <= 0.0 || FMath::Abs(Offset.Y) > FarDepth * 0.94 + ViewExtent.Y
             || FMath::Abs(Offset.Z) > FarDepth * 0.70 + ViewExtent.Z;
         const double DistanceToPanel = (Eye - CardLocation) | PanelRotation.GetForwardVector();
-        const FVector PreviousExtent = CardHalfExtent(PanelRotation, bTab) * PreviousScale;
+        const FVector PreviousExtent = CardHalfExtent(PanelRotation, bTab, bPark) * PreviousScale;
         const bool bBlocked = RoomViewBounds.IsValid
             && (!RoomViewBounds.IsInsideOrOn(CardLocation - PreviousExtent) || !RoomViewBounds.IsInsideOrOn(CardLocation + PreviousExtent));
         if (!bPlayCardVisible || bLayoutChanged || bTrackPlaybackView || bBlocked || bOutOfView
             || DistanceToPanel < 38.0 * PreviousScale || Offset.SizeSquared() > FMath::Square(155.0))
         {
             const FVector Anchor = bTrackPlaybackView ? FollowAnchor : Eye;
-            const FVector CardOffset = bAtEdge ? FVector(74.0, 32.0, bTab ? 23.0 : 16.0)
+            const FVector CardOffset = bPark ? FVector(88.0, 0, 4.0)
+                : bAtEdge ? FVector(74.0, 32.0, bTab ? 23.0 : 16.0)
                 : FVector(bFollowViewPitch ? 70.0 : 74.0, 0,
                 bFollowViewPitch ? 13.0 : bKeepCardAboveTable ? 6.5 : 17.0);
             const FVector Delta = CardView.RotateVector(CardOffset);
@@ -880,7 +1111,7 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
             double Scale = 1.0;
             if (RoomViewBounds.IsValid)
             {
-                const FVector Extent = CardHalfExtent(Rotation, bTab) * LayoutScale;
+                const FVector Extent = CardHalfExtent(Rotation, bTab, bPark) * LayoutScale;
                 for (int32 Axis = 0; Axis < 3; ++Axis)
                 {
                     if (const double Far = Delta[Axis] + Extent[Axis]; Far > 0.0)
@@ -922,7 +1153,19 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
         CardTitle->SetHiddenInGame(bTab);
         CardDetail->SetHiddenInGame(bTab);
         SetCaption(*CardTitle, Card.Title);
-        SetCaption(*CardDetail, Card.Detail);
+        if (!bPark)
+        {
+            ParkPreviewTile = INDEX_NONE;
+            SetCaption(*CardDetail, Card.Detail);
+        }
+        CardTitle->SetRelativeLocation(FVector(0.68, 0, bPark ? 18.5 : 10.35));
+        CardDetail->SetRelativeLocation(FVector(0.68, 0, bPark ? 13.6 : 5.82));
+        CardAccent->SetRelativeLocation(FVector(-0.36, 0, bPark ? 22.4 : 14.45));
+        UMaterialInterface* BoardMaterial = bPark ? static_cast<UMaterialInterface*>(ParkBoardMaterial.Get()) : StandardBoardMaterial.Get();
+        if (CardBackground->GetMaterial(0) != BoardMaterial)
+        {
+            CardBackground->SetMaterial(0, BoardMaterial);
+        }
         CardTitle->SetTextRenderColor(bJourneySummary || BuilderPanel == EBuilderPanel::TestResults
             || Trials.Phase == EPhase::Cleared || Trials.Phase == EPhase::Results
             || ChainStage == EChainStage::Rung || (bShowcase && Toys.GetShowcaseStage() == EShowcaseStage::Rung) ? Mint : Copper);
@@ -930,15 +1173,19 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
         const bool bTwoRows = Count > 3;
         const int32 TopCount = bTwoRows ? (Count + 1) / 2 : Count;
         const double Width = TopCount == 4 ? 60.2 : FMath::Max(47.0, TopCount * 16.4 + 3.1);
-        CardBackground->SetRelativeLocation(FVector(-1.10, 0, bTwoRows ? 1.3 : 5.0));
-        CardBackground->SetRelativeScale3D(FVector(0.008, Width / 100.0, bTwoRows ? 0.28 : 0.206));
-        CardAccent->SetRelativeScale3D(FVector(0.003, Width / 100.0, 0.0042));
+        CardBackground->SetRelativeLocation(FVector(-1.10, 0, bPark ? -1.8 : bTwoRows ? 1.3 : 5.0));
+        CardBackground->SetRelativeScale3D(FVector(0.008, bPark ? 0.60 : Width / 100.0, bPark ? 0.50 : bTwoRows ? 0.28 : 0.206));
+        CardAccent->SetRelativeScale3D(FVector(0.003, bPark ? 0.60 : Width / 100.0, 0.0042));
 
         const FTransform Panel = PlayCard->GetComponentTransform();
         const FVector Normal = Panel.GetRotation().GetForwardVector();
         const double Facing = Forward | Normal;
-        const double PanelDepth = Facing < -0.25 ? ((Panel.GetLocation() - Eye) | Normal) / Facing : -1.0;
-        const FVector Point = Panel.InverseTransformPosition(Eye + Forward * PanelDepth);
+        const double PanelDepth = Facing < -0.25 ? ((Panel.GetLocation() - AimOrigin) | Normal) / Facing : -1.0;
+        const FVector Point = Panel.InverseTransformPosition(AimOrigin + Forward * PanelDepth);
+        const bool bParkBoardHit = bPark && PanelDepth > 38.0 * Panel.GetScale3D().X
+            && FMath::Abs(Point.Y) <= 30.0 && Point.Z >= -26.8 && Point.Z <= 23.2
+            && (ParkStar == INDEX_NONE || PanelDepth < Depth);
+        int32 FocusedTile = INDEX_NONE;
         for (int32 Index = 0; Index < UE_ARRAY_COUNT(CardButtons); ++Index)
         {
             const bool bVisible = Index < Count;
@@ -952,25 +1199,44 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
             const bool bBottom = Index >= TopCount;
             const int32 RowIndex = bBottom ? Index - TopCount : Index;
             const int32 PerRow = bBottom ? Count - TopCount : TopCount;
-            const double ButtonWidth = bTab ? 12.0 : PerRow >= 4 ? 13.6 : PerRow == 3 ? 15.45 : PerRow == 2 ? 19.0 : 23.0;
-            const double Y = (0.5 * (PerRow - 1) - RowIndex) * (ButtonWidth + 1.1);
-            const double Z = bBottom ? -7.6 : 0.4;
-            const bool bHit = PanelDepth > 38.0 * Panel.GetScale3D().X && FMath::Abs(Point.Y - Y) <= ButtonWidth * 0.5
-                && FMath::Abs(Point.Z - Z) <= 3.43;
             const auto& Choice = Card.Choices[Index];
+            const bool bChime = Choice.Action == EPlayAction::PlayParkChime;
+            const double ButtonWidth = bPark ? 26.0 : bTab ? 12.0 : PerRow >= 4 ? 13.6 : PerRow == 3 ? 15.45 : PerRow == 2 ? 19.0 : 23.0;
+            const double Y = bPark ? (Index % 2 == 0 ? 14.0 : -14.0) : (0.5 * (PerRow - 1) - RowIndex) * (ButtonWidth + 1.1);
+            const double Z = bPark ? 6.3 - (Index / 2) * 9.6 : bBottom ? -7.6 : 0.4;
+            const double ButtonHeight = bPark ? 8.4 : 6.7;
+            const bool bHit = (!bPark || bParkBoardHit) && PanelDepth > 38.0 * Panel.GetScale3D().X
+                && FMath::Abs(Point.Y - Y) <= ButtonWidth * 0.5
+                && FMath::Abs(Point.Z - Z) <= ButtonHeight * 0.5;
             CardButtons[Index]->SetRelativeLocation(FVector(-0.15, Y, Z));
-            CardButtons[Index]->SetRelativeScale3D(FVector(0.008, ButtonWidth / 100.0, 0.067));
+            CardButtons[Index]->SetRelativeScale3D(FVector(0.008, ButtonWidth / 100.0, ButtonHeight / 100.0));
             CardButtonText[Index]->SetRelativeLocation(FVector(0.68, Y, Z));
-            CardButtonText[Index]->SetTextRenderColor(Choice.bEnabled ? Cream : Muted);
-            SetCaption(*CardButtonText[Index], Choice.Label);
+            CardButtonText[Index]->SetTextRenderColor(bPark && !bChime && !bHit ? ParkInk : Choice.bEnabled ? Cream : Muted);
+            if (bChime && Journey->ParkStars != UChildlikeToyScene::AllParkStars)
+            {
+                int32 Total = 0;
+                for (int32 Star = 0; Star < UChildlikeToyScene::ParkStarCount; ++Star)
+                {
+                    Total += (Journey->ParkStars >> Star) & 1u;
+                }
+                SetCaption(*CardButtonText[Index], FString::Printf(TEXT("%s   %d / %d"), Choice.Label, Total, UChildlikeToyScene::ParkStarCount));
+            }
+            else
+            {
+                SetCaption(*CardButtonText[Index], Choice.Label);
+            }
             const bool bFeatured = Choice.Action == EPlayAction::ResumeJourney
                 || Choice.Action == EPlayAction::ShowcaseChoose || Choice.Action == EPlayAction::ShowcaseLaunch
                 || Choice.Action == EPlayAction::ShowcaseReplay || Choice.Action == EPlayAction::ShowcaseContinue
-                || Choice.Action == EPlayAction::ShowcaseRelease;
+                || Choice.Action == EPlayAction::ShowcaseRelease || bChime;
             UMaterialInterface* Material = DisabledButtonMaterial;
             if (Choice.bEnabled)
             {
                 Material = bHit ? FocusButtonMaterial.Get() : bFeatured ? FeaturedButtonMaterial.Get() : IdleButtonMaterial.Get();
+                if (bPark && !bHit && Index < UE_ARRAY_COUNT(ParkTileMaterials))
+                {
+                    Material = ParkTileMaterials[Index].Get();
+                }
             }
             if (CardButtons[Index]->GetMaterial(0) != Material)
             {
@@ -978,6 +1244,7 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
             }
             if (bHit)
             {
+                FocusedTile = Index;
                 Depth = PanelDepth - 2.0;
                 Key = 4 + Index;
                 AimedActionToy = Choice.Payload;
@@ -989,11 +1256,23 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
                 bOverCardControl = true;
             }
         }
+        if (bPark)
+        {
+            if (bParkBoardHit && !bOverCardControl)
+            {
+                bOverCardControl = true;
+                AimedAction = EPlayAction::None;
+                AimedActionToy = Key = INDEX_NONE;
+                Depth = PanelDepth - 2.0;
+            }
+            UpdateParkHint(FocusedTile, Card.Detail, Now);
+        }
         if (bAtEdge && !bTab && bOverCardControl && Now < PlaybackMenuUntil)
         {
             PlaybackMenuUntil = Now + PlaybackMenuTimeout;
         }
     }
+    Toys.UpdateParkDisplay(bPark, HiddenStars, MelodyStar != INDEX_NONE ? MelodyStar : bOverCardControl ? INDEX_NONE : ParkStar);
 
     const int32 NewFocus = bOverCardControl ? INDEX_NONE : Toy;
     if (NewFocus != FocusedToy && NewFocus != INDEX_NONE)
@@ -1029,7 +1308,7 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
         DwellPayload = AimedActionToy;
         DwellSeconds = 0.0f;
     }
-    const FVector TrackingAim = GetActorTransform().InverseTransformPositionNoScale(Eye + Forward * 70.0);
+    const FVector TrackingAim = GetActorTransform().InverseTransformPositionNoScale(AimOrigin + Forward * 70.0);
     if (FVector::DistSquared(TrackingAim, LastConfirmPoint) > FMath::Square(4.5))
     {
         bDwellConsumed = false;
@@ -1038,8 +1317,9 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
         AimedAction == EPlayAction::RetryTrial || AimedAction == EPlayAction::LeaveTrials || AimedAction == EPlayAction::LeaveChain
             || AimedAction == EPlayAction::LeaveJourney || AimedAction == EPlayAction::RestartJourney
         ? 0.76f : 0.44f;
-    const bool bDeliberateDwell = bOverCardControl || AimedAction != EPlayAction::Play;
-    const bool bCanDwell = bEmulatorGaze && !bPointerAim && bCanActivate && bDeliberateDwell && !bDwellConsumed && !bBusy && !bWallFade
+    const bool bDeliberateDwell = (bOverCardControl || AimedAction != EPlayAction::Play)
+        && AimedAction != EPlayAction::CollectParkStar && AimedAction != EPlayAction::PlayParkChime;
+    const bool bCanDwell = bEmulatorGaze && bAllowEmulatorDwell && !bPointerAim && bCanActivate && bDeliberateDwell && !bDwellConsumed && !bBusy && !bWallFade
         && GetWorld()->GetTimeSeconds() >= PlayCardReadyAt;
     if (bCanDwell)
     {
@@ -1056,6 +1336,8 @@ void AWorkshopPawn::HidePlayCard()
     PlayCard->SetHiddenInGame(true, true);
     ToyLabel->SetHiddenInGame(true, true);
     bPlayCardVisible = bOverCardControl = false;
+    ParkPreviewTile = INDEX_NONE;
+    GetWorldTimerManager().ClearTimer(ParkChimeTimer);
     AimedAction = EPlayAction::None;
     AimedActionToy = DwellKey = INDEX_NONE;
     DwellAction = EPlayAction::None;
@@ -1071,7 +1353,7 @@ bool AWorkshopPawn::ConfirmPlayCard(UChildlikeToyScene& Toys)
     }
     if (AimedAction == EPlayAction::None)
     {
-        if (bOverCardControl || bPointerAim || GetPlayCardLayout(Toys, GetWorld()->GetTimeSeconds()) != EPlayCardLayout::PlaybackTab)
+        if (bOverCardControl || bEyeAim || bPointerAim || GetPlayCardLayout(Toys, GetWorld()->GetTimeSeconds()) != EPlayCardLayout::PlaybackTab)
         {
             return bOverCardControl;
         }
@@ -1082,13 +1364,17 @@ bool AWorkshopPawn::ConfirmPlayCard(UChildlikeToyScene& Toys)
     {
         LastConfirmTime = Now;
         LastConfirmPoint = GetActorTransform().InverseTransformPositionNoScale(
-            Camera->GetComponentLocation() + InteractionDirection * 70.0);
+            InteractionOrigin + InteractionDirection * 70.0);
         bDwellConsumed = true;
         DwellSeconds = 0;
         const EPlayAction Action = AimedAction;
         const int32 Toy = AimedActionToy;
         AimedAction = EPlayAction::None;
         StartConfirmEffect();
+        if (PlayCardLayout == EPlayCardLayout::Park && bOverCardControl)
+        {
+            PlayFeedback(EFeedback::Touch, PlayCard->GetComponentLocation());
+        }
         ActivatePlayAction(Toys, Action, Toy);
     }
     return true;
@@ -1160,6 +1446,17 @@ void AWorkshopPawn::ActivatePlayAction(UChildlikeToyScene& Toys, EPlayAction Act
         ResumeJourney(Toys);
         break;
     case EPlayAction::LeaveJourney: LeaveJourney(Toys); break;
+    case EPlayAction::ReturnToPark: ReturnToPark(Toys); break;
+    case EPlayAction::ExploreOutdoorPark:
+        UGameplayStatics::OpenLevel(this, FName(TEXT("/Game/Maps/OutdoorPark")), true, TEXT("game=/Script/ChildlikeFun.OutdoorParkMode"));
+        break;
+    case EPlayAction::CollectParkStar: CollectParkStar(Toys, Toy); break;
+    case EPlayAction::PlayParkChime:
+        if (Journey->ParkStars == UChildlikeToyScene::AllParkStars && ParkMelodyStartedAt < 0.0)
+        {
+            StartParkMelody(Toys, ParkMelody.IsEmpty() ? 3 : ParkMelody.Num());
+        }
+        break;
     case EPlayAction::Pickup:
 #if PLATFORM_ANDROID
         if (bEmulatorGaze)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/TimerHandle.h"
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/HUD.h"
 #include "GameFramework/Pawn.h"
@@ -146,8 +147,8 @@ private:
         None, Pickup, PutBack, Play, Reverse, Walk, SwingYoYo, SlowTop, Push, Tap, TurnCar, CubeFace, ScrambleCube, PracticeCube, UndoCube,
         YoYoTricks, YoYoTrickPage, PracticeYoYo, RewindYoYo, TogglePlaybackMenu,
         StartTrials, NextTrial, RetryTrial, LeaveTrials, StartChain, PlaceBridge, RefitBridge,
-        RetryChain, NextChain, LeaveChain, ResumeJourney, RestartJourney, LeaveJourney,
-        StartRace, RaceGo, RaceBrake, RaceReverse, RaceSteer, RaceAssist, RaceReset, LeaveRace,
+        RetryChain, NextChain, LeaveChain, ResumeJourney, RestartJourney, LeaveJourney, ReturnToPark, CollectParkStar, PlayParkChime,
+        ExploreOutdoorPark, StartRace, RaceGo, RaceBrake, RaceReverse, RaceSteer, RaceAssist, RaceReset, LeaveRace,
         StartBuilder, BuilderMaterials, BuilderFurniture, BuilderChoose,
         BuilderPlace, BuilderRotate, BuilderVariant, BuilderToggleLine, BuilderUndo, BuilderTest,
         BuilderStrike, BuilderRoom, BuilderVisit, BuilderReset, BuilderExit,
@@ -155,18 +156,26 @@ private:
         ShowcaseCameraMenu, ShowcaseSetCamera, ShowcaseRooms, ShowcaseVisit, ShowcaseRelayMode, ShowcaseRelease, ShowcaseContinue
     };
     enum class EShowcaseCamera : uint8 { Fixed, Close, Overview };
-    enum class EPlayCardLayout : uint8 { Standard, PlaybackPanel, PlaybackTab };
+    enum class EPlayCardLayout : uint8 { Standard, Park, PlaybackPanel, PlaybackTab };
     enum class EFeedback : uint8 { Touch, Progress, Clear, Miss, Bell };
     struct FPlayCardContent;
     FPlayCardContent DescribePlayCard(const UChildlikeToyScene& Toys, bool bBusy) const;
     EPlayCardLayout GetPlayCardLayout(const UChildlikeToyScene& Toys, double Now) const;
     void CollapsePlaybackMenu();
     void ActivatePlayAction(UChildlikeToyScene& Toys, EPlayAction Action, int32 Toy);
+    void ReturnToPark(UChildlikeToyScene& Toys);
+    void ReturnToParkShortcut();
     void LoadJourney();
     void SaveJourney();
     void ResumeJourney(UChildlikeToyScene& Toys);
     void LeaveJourney(UChildlikeToyScene& Toys);
-    void PlayFeedback(EFeedback Feedback, const FVector& Location) const;
+    void PlayFeedback(EFeedback Feedback, const FVector& Location, float Pitch = 1.0f) const;
+    void CollectParkStar(UChildlikeToyScene& Toys, int32 Index);
+    void StartParkMelody(UChildlikeToyScene& Toys, int32 Length);
+    int32 UpdateParkMelody(UChildlikeToyScene& Toys, double Now);
+    FString ParkMelodyHint() const;
+    void PlayParkChime(const FVector& Location);
+    void UpdateParkHint(int32 FocusedTile, const FString& DefaultHint, double Now);
     EPlayAction GetPrimaryToyAction(const UChildlikeToyScene& Toys) const;
     int32 FindCubeFace(const UChildlikeToyScene& Toys) const;
     int32 UpdateBuilderAim(UChildlikeToyScene& Toys, double& Depth, FString& Label, FVector& LabelLocation);
@@ -181,7 +190,6 @@ private:
     void UpdateRace(UChildlikeToyScene& Toys, float Dt);
     void ActivateRaceAction(UChildlikeToyScene& Toys, EPlayAction Action, int32 Payload);
     void ToggleRaceShortcut();
-    void LeaveRaceShortcut();
     void ReadRaceStick(const FInputActionValue& Value);
     void ReadRaceThrottle(const FInputActionValue& Value);
     static const TCHAR* ShowcaseCameraName(EShowcaseCamera Mode);
@@ -237,6 +245,15 @@ private:
     TObjectPtr<UStaticMeshComponent> CardButtons[8];
 
     UPROPERTY()
+    TObjectPtr<UMaterialInstanceDynamic> ParkTileMaterials[6];
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInstanceDynamic> ParkBoardMaterial;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> StandardBoardMaterial;
+
+    UPROPERTY()
     TObjectPtr<UMaterialInterface> IdleButtonMaterial;
 
     UPROPERTY()
@@ -269,16 +286,28 @@ private:
 
     bool bSimulatingHands = false;
     bool bEmulatorGaze = false;
+    bool bAllowEmulatorDwell = false;
     bool bPointerAim = false;
     bool bScreenPointerActive = false;
     TOptional<FVector2D> LastViewportPointer;
     FVector2D EmulatorPointer = FVector2D::ZeroVector;
     double ScreenPointerMovedAt = -1.0;
     FVector InteractionDirection = FVector::ForwardVector;
+    FVector InteractionOrigin = FVector::ZeroVector;
+    bool bEyeAim = false;
     bool bEmulatorTableCar = false;
     bool bPlayCardVisible = false;
+    int32 ParkPreviewTile = INDEX_NONE;
+    TArray<int32> ParkMelody;
+    double ParkMelodyStartedAt = -1.0;
+    int32 ParkMelodyLastNote = INDEX_NONE;
+    int32 ParkMelodyCorrect = 0;
+    FString ParkMelodyResult;
+    double ParkPreviewSince = 0;
+    FTimerHandle ParkChimeTimer;
     bool bOverCardControl = false;
     bool bRightHandWasPinching = false;
+    bool bLeftHandWasPinching = false;
     bool bHeldByHand = false;
     int32 YoYoPracticePage = INDEX_NONE;
     int32 LastHeardCubeMove = 0;

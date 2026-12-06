@@ -220,6 +220,10 @@ void UChildlikeToyScene::BuildRaceCourse()
 void UChildlikeToyScene::SetRaceVisible(bool bVisible)
 {
     RaceRoot->SetHiddenInGame(!bVisible, true);
+    if (WorkshopBackdrop)
+    {
+        WorkshopBackdrop->SetHiddenInGame(bVisible, true);
+    }
     for (UStaticMeshComponent* Solid : RaceSolids)
     {
         Solid->SetCollisionEnabled(bVisible ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);

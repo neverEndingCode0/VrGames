@@ -18,7 +18,6 @@ def enable_mac_shader_cooking(descriptor):
 def main():
     root = Path(__file__).resolve().parents[1]
     archive = Path(sys.argv[1]) if len(sys.argv) == 2 else root / "downloads/PICO-Unreal-SDK-6.2.1-20261111.zip"
-    prefix = f"{archive.stem}/UE_5.8/"
     plugin = root / "Plugins/PICOOpenXR"
     descriptor = plugin / "PICOOpenXR.uplugin"
     if descriptor.is_file():
@@ -26,6 +25,11 @@ def main():
         print(f"PICO OpenXR already present at {plugin}")
         return
     with ZipFile(archive) as sdk:
+        suffix = "UE_5.8/Plugins/PICOOpenXR/PICOOpenXR.uplugin"
+        descriptors = [name for name in sdk.namelist() if name == suffix or name.endswith('/' + suffix)]
+        if len(descriptors) != 1:
+            raise RuntimeError("Expected exactly one UE 5.8 PICOOpenXR plugin in the archive")
+        prefix = descriptors[0].removesuffix("Plugins/PICOOpenXR/PICOOpenXR.uplugin")
         items = []
         for entry in sdk.infolist():
             if entry.is_dir() or not entry.filename.startswith(prefix + "Plugins/PICOOpenXR/"):

@@ -1,5 +1,6 @@
 """Create the Workshop PBR materials using Unreal Editor Python."""
 import math
+import os
 from pathlib import Path
 from shutil import copyfile
 import random
@@ -161,21 +162,29 @@ def make_chinese_font(regenerate=False):
     import ctypes
 
     engine_fonts = Path(unreal.Paths.engine_content_dir()).resolve() / "Slate/Fonts"
-    path = (engine_fonts / "DroidSansFallback.ttf").as_posix().encode("utf-8")
-    core = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-    core.CFURLCreateFromFileSystemRepresentation.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_bool]
-    core.CFURLCreateFromFileSystemRepresentation.restype = ctypes.c_void_p
-    core.CFRelease.argtypes = [ctypes.c_void_p]
-    core.CFRelease.restype = None
-    font_url = core.CFURLCreateFromFileSystemRepresentation(None, path, len(path), False)
-    text = ctypes.CDLL("/System/Library/Frameworks/CoreText.framework/CoreText")
-    text.CTFontManagerRegisterFontsForURL.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]
-    text.CTFontManagerRegisterFontsForURL.restype = ctypes.c_bool
-    try:
-        # Scope 1 limits registration to the current editor process.
-        text.CTFontManagerRegisterFontsForURL(font_url, 1, None)
-    finally:
-        core.CFRelease(font_url)
+    font_path = engine_fonts / "DroidSansFallback.ttf"
+    if os.name == "nt":
+        add_font = ctypes.windll.gdi32.AddFontResourceExW
+        add_font.argtypes = [ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_void_p]
+        # FR_PRIVATE limits registration to the editor process.
+        if not add_font(str(font_path), 0x10, None):
+            raise RuntimeError(f"Could not register {font_path}")
+    else:
+        path = font_path.as_posix().encode("utf-8")
+        core = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        core.CFURLCreateFromFileSystemRepresentation.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_bool]
+        core.CFURLCreateFromFileSystemRepresentation.restype = ctypes.c_void_p
+        core.CFRelease.argtypes = [ctypes.c_void_p]
+        core.CFRelease.restype = None
+        font_url = core.CFURLCreateFromFileSystemRepresentation(None, path, len(path), False)
+        text = ctypes.CDLL("/System/Library/Frameworks/CoreText.framework/CoreText")
+        text.CTFontManagerRegisterFontsForURL.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]
+        text.CTFontManagerRegisterFontsForURL.restype = ctypes.c_bool
+        try:
+            # Scope 1 limits registration to the current editor process.
+            text.CTFontManagerRegisterFontsForURL(font_url, 1, None)
+        finally:
+            core.CFRelease(font_url)
 
     source_dir = Path(unreal.Paths.project_dir()).resolve() / "Source/ChildlikeFun"
     characters = set()
