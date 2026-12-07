@@ -44,6 +44,7 @@ private:
     void Box(EColor Finish, FVector Location, FVector Dimensions, FRotator Rotation = FRotator::ZeroRotator);
     void Disk(EColor Finish, FVector Location, double Radius, double Height);
     void Beam(EColor Finish, FVector From, FVector To, double Width);
+    void Tube(EColor Finish, FVector From, FVector To, double Diameter);
     void Hoop(EColor Finish, FVector Center, FVector AxisA, FVector AxisB, double Radius, double Width, int32 Segments = 40);
     void Fence(FVector A, FVector B, double Height = 105.0);
     void Pavilion(FVector Center, FVector2D Dimensions, double Eave, EColor Roof);
@@ -131,12 +132,11 @@ private:
     {
         double StartDistance = 0;
         FTransform RestFrame;
-        TArray<FRidePart> Parts;
+        TObjectPtr<UStaticMeshComponent> Body;
     };
     FCoasterCar CoasterCars[4];
     TArray<FVector> CoasterPath;
     TArray<double> CoasterDistances;
-    int32 RecordingCar = INDEX_NONE;
     double CoasterDistance = 0;
     bool bCoasterActive = false;
     UPROPERTY()

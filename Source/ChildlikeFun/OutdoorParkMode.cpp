@@ -38,7 +38,7 @@ namespace
 constexpr int32 XRLayer = 1000;
 constexpr int32 DistrictBatchSize = 128;
 constexpr FColor ParkPalette[] = {
-    FColor(201, 162, 124), FColor(244, 221, 178), FColor(141, 88, 51),
+    FColor(201, 162, 124), FColor(244, 221, 178), FColor(219, 184, 148),
     FColor(182, 72, 58), FColor(49, 113, 111), FColor(214, 164, 78),
     FColor(55, 77, 128), FColor(152, 155, 159), FColor(66, 148, 172),
     FColor(110, 130, 67), FColor(80, 106, 46), FColor(119, 139, 63),
@@ -56,7 +56,7 @@ AOutdoorParkMode::AOutdoorParkMode()
     SetRootComponent(ParkRoot);
     DefaultPawnClass = nullptr;
     static ConstructorHelpers::FObjectFinder<UStaticMesh> SkyMesh(TEXT("/Engine/EngineSky/SM_SkySphere.SM_SkySphere"));
-    static ConstructorHelpers::FObjectFinder<UMaterialInterface> SkyMaterial(TEXT("/Engine/EngineSky/M_Sky_Panning_Clouds2_Inst.M_Sky_Panning_Clouds2_Inst"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> SkyMaterial(TEXT("/Game/RealScenery/ParkHorizon/M_ParkHorizon.M_ParkHorizon"));
     DomeMesh = SkyMesh.Object;
     DomeMaterial = SkyMaterial.Object;
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Cube(TEXT("/Engine/BasicShapes/Cube.Cube"));
@@ -136,9 +136,9 @@ void AOutdoorParkMode::Form(EForm Shape, EColor Finish, FVector Location, FVecto
     {
         return;
     }
-    const bool bMovingPart = RecordingSwing != INDEX_NONE || RecordingCar != INDEX_NONE || bRecordingTower || bRecordingCarousel;
+    const bool bMovingPart = RecordingSwing != INDEX_NONE || bRecordingTower || bRecordingCarousel;
     const int32 Layer = bMovingPart
-        ? -(RecordingSwing != INDEX_NONE ? RecordingSwing + 1 : bRecordingTower ? 4 : bRecordingCarousel ? 5 : 3) * DistrictBatchSize
+        ? -(RecordingSwing != INDEX_NONE ? RecordingSwing + 1 : bRecordingTower ? 4 : 5) * DistrictBatchSize
         : bLights ? XRLayer + BuildingDistrict * DistrictBatchSize : 0;
     const int32 Key = Layer + int32(Shape) * 32 + int32(Finish);
     auto& Batch = Batches.FindOrAdd(Key);
@@ -199,10 +199,6 @@ void AOutdoorParkMode::Form(EForm Shape, EColor Finish, FVector Location, FVecto
     {
         SwingRides[RecordingSwing].Parts.Add({Batch.Get(), Instance, Rest});
     }
-    else if (RecordingCar != INDEX_NONE)
-    {
-        CoasterCars[RecordingCar].Parts.Add({Batch.Get(), Instance, Rest});
-    }
 }
 
 void AOutdoorParkMode::Box(EColor Finish, FVector Location, FVector Dimensions, FRotator Rotation)
@@ -221,6 +217,13 @@ void AOutdoorParkMode::Beam(EColor Finish, FVector From, FVector To, double Widt
     Box(Finish, (From + To) * 0.5, FVector(Delta.Size() + Width * 0.45, Width, Width), Delta.Rotation());
 }
 
+void AOutdoorParkMode::Tube(EColor Finish, FVector From, FVector To, double Diameter)
+{
+    const FVector Axis = To - From;
+    Form(EForm::Cylinder, Finish, (From + To) * 0.5, {Diameter, Diameter, Axis.Size()},
+        FRotationMatrix::MakeFromZ(Axis).Rotator());
+}
+
 void AOutdoorParkMode::Hoop(EColor Finish, FVector Center, FVector AxisA, FVector AxisB, double Radius, double Width, int32 Segments)
 {
     for (int32 Index = 0; Index < Segments; ++Index)
@@ -235,11 +238,13 @@ void AOutdoorParkMode::Hoop(EColor Finish, FVector Center, FVector AxisA, FVecto
 void AOutdoorParkMode::Fence(FVector A, FVector B, double Height)
 {
     const int32 Count = FMath::Max(1, FMath::CeilToInt((B - A).Size() / 125.0));
-    Beam(EColor::Teal, A + FVector(0, 0, Height), B + FVector(0, 0, Height), 7);
-    Beam(EColor::Teal, A + FVector(0, 0, Height * 0.25), B + FVector(0, 0, Height * 0.25), 6);
+    Tube(EColor::Steel, A + FVector(0, 0, Height), B + FVector(0, 0, Height), 5.5);
+    Tube(EColor::Teal, A + FVector(0, 0, Height * 0.42), B + FVector(0, 0, Height * 0.42), 3.8);
     for (int32 Index = 0; Index <= Count; ++Index)
     {
-        Box(EColor::Teal, FMath::Lerp(A, B, double(Index) / Count) + FVector(0, 0, Height / 2.0), {8, 8, Height});
+        const FVector Foot = FMath::Lerp(A, B, double(Index) / Count);
+        Tube(EColor::Teal, Foot, Foot + FVector(0, 0, Height), 6.5);
+        Disk(EColor::Steel, Foot + FVector(0, 0, 2), 8, 4);
     }
 }
 
@@ -247,7 +252,7 @@ void AOutdoorParkMode::Pavilion(FVector Center, FVector2D Dimensions, double Eav
 {
     const double HalfX = Dimensions.X / 2.0;
     const double HalfY = Dimensions.Y / 2.0;
-    Box(EColor::Cream, Center + FVector(0, 0, 12), {Dimensions.X + 60, Dimensions.Y + 60, 24});
+    Box(EColor::Paving, Center + FVector(0, 0, 12), {Dimensions.X + 60, Dimensions.Y + 60, 24});
     for (double Side : {-1.0, 1.0})
     {
         for (double Row : {-1.0, 0.0, 1.0})
@@ -255,7 +260,15 @@ void AOutdoorParkMode::Pavilion(FVector Center, FVector2D Dimensions, double Eav
             const FVector Foot = Center + FVector(Row * (HalfX - 35), Side * (HalfY - 35), 0);
             Box(EColor::Wood, Foot + FVector(0, 0, Eave / 2), {26, 26, Eave});
             Box(EColor::Cream, Foot + FVector(0, 0, 28), {38, 38, 56});
-            Form(EForm::Sphere, EColor::Gold, Foot + FVector(0, -Side * 20, Eave - 40), {26, 26, 31});
+            Box(EColor::Steel, Foot + FVector(0,0,57), {32,32,6});
+            for (double Direction : {-1.0, 1.0})
+            {
+                if (FMath::Abs(Row + Direction * 0.1) <= 1)
+                {
+                    Beam(EColor::Wood, Foot + FVector(0,0,Eave-94),
+                        Foot + FVector(Direction*82,0,Eave-15), 12);
+                }
+            }
         }
         Box(Roof, Center + FVector(0, Side * HalfY / 2, Eave + HalfY * 0.125),
             {Dimensions.X + 120, HalfY * 1.07 + 40, 24}, FRotator(0, 0, Side * 14.0));
@@ -278,8 +291,8 @@ void AOutdoorParkMode::Track(TConstArrayView<FVector> Path, double Spacing, ECol
         const FVector A = Path[Index - 1];
         const FVector B = Path[Index];
         const FVector Right = FVector::CrossProduct(FVector::UpVector, B - A).GetSafeNormal() * (Spacing * 0.5);
-        Beam(Rail, A - Right, B - Right, Width);
-        Beam(Rail, A + Right, B + Right, Width);
+        Tube(Rail, A - Right, B - Right, Width);
+        Tube(Rail, A + Right, B + Right, Width);
         if (Index % 2 == 0)
         {
             Beam(EColor::Steel, A - Right * 1.2, A + Right * 1.2, Width * 0.68);
@@ -287,9 +300,13 @@ void AOutdoorParkMode::Track(TConstArrayView<FVector> Path, double Spacing, ECol
         if (bSupports && Index % 5 == 0 && A.Z > 105.0)
         {
             const FVector Foot(A.X, A.Y, 0);
-            Beam(EColor::Teal, Foot + Right * 2.4, A, 28);
-            Beam(EColor::Teal, Foot - Right * 2.4, A, 28);
-            Box(EColor::Cream, Foot, {100, 100, 46});
+            for (double Side : {-1.0, 1.0})
+            {
+                const FVector Anchor = Foot + Right * (2.4 * Side);
+                Disk(EColor::Paving, Anchor + FVector(0,0,18), 42, 36);
+                Disk(EColor::Steel, Anchor + FVector(0,0,38), 28, 5);
+                Tube(EColor::Teal, Anchor + FVector(0,0,40), A, 28);
+            }
         }
     }
 }
@@ -342,8 +359,8 @@ void AOutdoorParkMode::AssemblePark()
     auto* Sun = NewObject<UDirectionalLightComponent>(this);
     Sun->SetupAttachment(ParkRoot);
     Sun->SetRelativeRotation(FRotator(-21, 37, 0));
-    Sun->SetIntensity(4.2f);
-    Sun->SetLightColor(FLinearColor(FColor(255, 215, 177)));
+    Sun->SetIntensity(3.1f);
+    Sun->SetLightColor(FLinearColor(FColor(255, 241, 220)));
     Sun->SetAtmosphereSunLight(true);
     Sun->RegisterComponent();
 
@@ -356,14 +373,7 @@ void AOutdoorParkMode::AssemblePark()
         Dome->SetupAttachment(ParkRoot);
         Dome->SetStaticMesh(DomeMesh);
         Dome->SetRelativeScale3D(FVector(450));
-        auto* Sky = UMaterialInstanceDynamic::Create(DomeMaterial, Dome);
-        Sky->SetVectorParameterValue(TEXT("Zenith Color"), FLinearColor(0.26f, 0.51f, 0.89f));
-        Sky->SetVectorParameterValue(TEXT("Horizon color"), FLinearColor(0.88f, 0.53f, 0.34f));
-        Sky->SetVectorParameterValue(TEXT("Cloud color"), FLinearColor(1.0f, 0.77f, 0.65f));
-        Sky->SetVectorParameterValue(TEXT("Overall Color"), FLinearColor::White);
-        Sky->SetScalarParameterValue(TEXT("Cloud opacity"), 0.52f);
-        Sky->SetScalarParameterValue(TEXT("Horizon Falloff"), 2.0f);
-        Dome->SetMaterial(0, Sky);
+        Dome->SetMaterial(0, DomeMaterial);
         Dome->SetCastShadow(false);
         Dome->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Dome->RegisterComponent();
@@ -373,12 +383,12 @@ void AOutdoorParkMode::AssemblePark()
     Ambient->SourceType = SLS_SpecifiedCubemap;
     Ambient->SetCubemap(LoadObject<UTextureCube>(nullptr,
         TEXT("/Engine/MapTemplates/Sky/DaylightAmbientCubemap.DaylightAmbientCubemap")));
-    Ambient->SetIntensity(1.25f);
+    Ambient->SetIntensity(1.1f);
     Ambient->SetCastShadows(false);
     Ambient->RegisterComponent();
     auto* Haze = NewObject<UExponentialHeightFogComponent>(this);
     Haze->SetupAttachment(ParkRoot);
-    Haze->SetFogDensity(0.016f);
+    Haze->SetFogDensity(0.007f);
     Haze->SetFogHeightFalloff(0.09f);
     Haze->SetStartDistance(6400.0f);
     Haze->SetFogInscatteringColor(FLinearColor(0.63f, 0.52f, 0.43f));
@@ -1175,10 +1185,10 @@ void AOutdoorParkMode::Tick(float DeltaSeconds)
                 Confirm();
                 const FVector AtRest = ViewCamera->GetActorLocation();
                 UpdateCoaster(5.0f);
-                const FRidePart& Part = CoasterCars[UE_ARRAY_COUNT(CoasterCars) - 1].Parts[0];
-                FTransform Moved;
-                if (!bCoasterActive || FVector::DistSquared(AtRest, ViewCamera->GetActorLocation()) < 10000.0
-                    || !Part.Mesh->GetInstanceTransform(Part.Instance, Moved) || Moved.Equals(Part.Rest, 0.05))
+                const FCoasterCar& Lead = CoasterCars[UE_ARRAY_COUNT(CoasterCars) - 1];
+                if (!bCoasterActive || !Lead.Body || !Lead.Body->GetStaticMesh()
+                    || FVector::DistSquared(AtRest, ViewCamera->GetActorLocation()) < 10000.0
+                    || Lead.Body->GetRelativeTransform().Equals(Lead.RestFrame, 0.05))
                 {
                     UE_LOG(LogTemp, Error, TEXT("CHILDLIKE COASTER MOTION SMOKE FAILED"));
                     FPlatformMisc::RequestExitWithStatus(false, 1);
@@ -1186,8 +1196,7 @@ void AOutdoorParkMode::Tick(float DeltaSeconds)
                 }
                 CoasterDistance = CoasterDistances.Last() - 1.0;
                 UpdateCoaster(0.1f);
-                FTransform Stopped;
-                if (bCoasterActive || !Part.Mesh->GetInstanceTransform(Part.Instance, Stopped) || !Stopped.Equals(Part.Rest, 0.05))
+                if (bCoasterActive || !Lead.Body->GetRelativeTransform().Equals(Lead.RestFrame, 0.05))
                 {
                     UE_LOG(LogTemp, Error, TEXT("CHILDLIKE COASTER RESET SMOKE FAILED"));
                     FPlatformMisc::RequestExitWithStatus(false, 1);
@@ -1254,7 +1263,9 @@ void AOutdoorParkMode::Tick(float DeltaSeconds)
                 ConfirmSwingRide();
                 const double HeadingChange = FMath::Abs(FMath::FindDeltaAngleDegrees(RestHeading, ViewCamera->GetActorRotation().Yaw));
                 if (SwingScore != 1 || FVector::DistSquared(AtRest, ViewCamera->GetActorLocation()) < 10000.0
-                    || (ActiveSwing == 1 && HeadingChange < 1.0))
+                    || (ActiveSwing == 1 && HeadingChange < 1.0)
+                    || (ActiveSwing == 0 && (!PirateHull || PirateHull->GetNumChildrenComponents() == 0
+                        || PirateHull->GetRelativeRotation().IsNearlyZero())))
                 {
                     UE_LOG(LogTemp, Error, TEXT("CHILDLIKE SWING SMOKE FAILED district %d"), CaptureIndex);
                     FPlatformMisc::RequestExitWithStatus(false, 1);
@@ -1266,7 +1277,8 @@ void AOutdoorParkMode::Tick(float DeltaSeconds)
                 StopSwingRide();
                 FTransform Stopped;
                 if (!Sample.Mesh->GetInstanceTransform(Sample.Instance, Stopped)
-                    || !Stopped.Equals(Sample.Rest, 0.05))
+                    || !Stopped.Equals(Sample.Rest, 0.05)
+                    || (CaptureIndex == 7 && !PirateHull->GetRelativeTransform().Equals(FTransform::Identity, 0.05)))
                 {
                     UE_LOG(LogTemp, Error, TEXT("CHILDLIKE SWING RESET FAILED district %d"), CaptureIndex);
                     FPlatformMisc::RequestExitWithStatus(false, 1);

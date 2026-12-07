@@ -32,12 +32,16 @@
 
 | 目的地 | 现场操作 |
 | --- | --- |
-| 过山车 | 瞄准「乘坐」捏合登车。驶离站台后捏合点亮星轨，列车沿轨道回站。 |
+| 过山车 | 瞄准「乘坐」捏合登车。从前车座位出发，驶离站台后捏合点亮星轨，四节车厢依次过弯、爬升并回站。 |
 | 摩天轮 | 看向轮上的三颗不同星星，逐颗捏合连成星图。 |
 | 海盗船、大摆锤 | 从站台登乘，在摆动过程中瞄准并收集目标。可提前返回站台。 |
 | 旋转木马 | 看向「启动木马」并捏合，从地面观看两圈马杆和木马渐起、旋转一周、减速回位。 |
 | 跳楼机 | 在地面操作「启动升降」。座椅组升至塔顶后，瞄准「捏合放行」可提前释放，等待也会自动落下回站。 |
 | 激流勇进、碰碰车、飞椅 | 在观景位查看设施结构，捏合切换该区的空间特效。 |
+
+![过山车装卸站内的车厢、候车栏杆与砖铺站台](Design/Gameplay/coaster-station.jpg)
+
+![海盗船的船体、摆臂、木栈台与实拍天空](Design/Gameplay/pirate-ship.jpg)
 
 ![Unreal 游戏画面中的旋转木马](Design/Gameplay/carousel.jpg)
 
@@ -80,5 +84,7 @@ Shipping APK 输出到 `Saved/PICO/Review/Android_ASTC/`。本次双场景安装
 木纹、地板和墙面使用 CC0 纹理。中文字体图集由 UE 附带的 Droid Sans Fallback 生成。室外设计图为 AI 生成的建模参考。[木桌](https://polyhaven.com/a/wood_table_001) · [木地板](https://polyhaven.com/a/wood_floor) · [墙面](https://ambientcg.com/view?id=Plaster001) · [多米诺搭建参考](https://www.hevesh5.com/tutorials)
 
 家庭阅读角使用带原始 UV 和纹理的沙发、垂吊灯具与盆栽，窗景截取自住宅庭院的同一张实拍全景。园区入口步道使用带木纹和漆面磨损的长椅及金属街灯。两处的道具按真实尺度摆放，保留玩具桌的操作空间。[沙发](https://polyhaven.com/a/sofa_03) · [吊灯](https://polyhaven.com/a/modern_ceiling_lamp_01) · [盆栽](https://polyhaven.com/a/potted_plant_02) · [庭院实景](https://polyhaven.com/a/residential_garden) · [木椅](https://polyhaven.com/a/painted_wooden_bench) · [街灯](https://polyhaven.com/a/street_lamp_01) · [CC0 授权](https://polyhaven.com/license)
+
+海盗船和过山车座舱使用 Tripo Studio 生成的模型，两件资产在 Unreal 中均保留 8192 × 8192 的颜色贴图。海盗船的木船壳、桅杆和绳梯一起绕挂轴摆动。过山车四节车厢共用一份座舱网格和材质，每节按自己在轨道上的位置转向。车裙、象牙色饰条、镍色管件和软垫压杆分别使用独立材质。站台使用铺装砖和木条顶棚，登船口使用有支撑梁的木栈台。园区天际线使用实景全景。[Kloofendal 户外全景（CC0）](https://polyhaven.com/a/kloofendal_48d_partly_cloudy)
 
 旋转木马的马身和碰碰车车体通过 Tripo Studio 生成。马身、鞍具与缰绳共用一个网格，十二匹木马随平台旋转；碰碰车保留独立的防撞圈轮廓、方向盘和座椅。园区树木使用实物树模型从两个方向烘焙的带透明遮罩图像，同一方向的实例在整张地图上合批绘制。[树木原模型](https://polyhaven.com/a/tree_small_02) · [旋转木马实景参考](https://disneyland.disney.go.com/attractions/disneyland/king-arthur-carrousel/)

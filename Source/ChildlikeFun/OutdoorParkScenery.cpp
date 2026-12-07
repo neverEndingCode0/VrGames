@@ -1,71 +1,8 @@
 #include "OutdoorParkMode.h"
 #include "SceneryProp.h"
-#include "Materials/MaterialInstanceDynamic.h"
-#include "ProceduralMeshComponent.h"
 
 void AOutdoorParkMode::BuildParkScenery()
 {
-    // Continuous foothills rise outside the level apron. Vertex colors keep the
-    // ridgeline legible at a distance without separate terrain draw calls.
-    TArray<FVector> Vertices, Normals;
-    TArray<int32> Indices;
-    TArray<FVector2D> UVs;
-    constexpr int32 Samples = 128;
-    constexpr int32 Rows = 23;
-    const auto Elevation = [](double A, double T)
-    {
-        const double Ridge = 0.49 + 0.14 * FMath::Sin(A * 5 + 1.6) + 0.09 * FMath::Sin(A * 13);
-        const double Shape = FMath::Exp(-25.0 * FMath::Square(T - Ridge));
-        const double Peaks = 0.64 + 0.16 * FMath::Sin(A * 7) + 0.15 * FMath::Cos(A * 17)
-            + 0.08 * FMath::Sin(A * 31 + T * 14);
-        return 5400.0 * Shape * Peaks * FMath::Clamp(T * 8.0, 0.0, 1.0) - 80;
-    };
-    for (int32 Row = 0; Row <= Rows; ++Row)
-    {
-        const double T = double(Row) / Rows;
-        const double Radius = FMath::Lerp(12900.0, 58800.0, T);
-        for (int32 Sample = 0; Sample <= Samples; ++Sample)
-        {
-            const double A = UE_DOUBLE_TWO_PI * Sample / Samples;
-            Vertices.Add({ FMath::Cos(A) * Radius, FMath::Sin(A) * Radius * 0.86, Elevation(A, T) });
-            UVs.Add({A / UE_DOUBLE_TWO_PI, T});
-            Normals.Add(FVector::ZeroVector);
-            if (Row > 0 && Sample > 0)
-            {
-                const int32 D = Vertices.Num() - 1;
-                const int32 C = D - 1;
-                const int32 B = D - (Samples + 1);
-                const int32 AA = B - 1;
-                // Unreal's front face uses clockwise triplets.
-                Indices.Append({AA, B, D, AA, D, C});
-            }
-        }
-    }
-    for (int32 I = 0; I < Indices.Num(); I += 3)
-    {
-        const int32 A = Indices[I], B = Indices[I + 1], C = Indices[I + 2];
-        const FVector Normal = FVector::CrossProduct(Vertices[C] - Vertices[A], Vertices[B] - Vertices[A]);
-        Normals[A] += Normal;
-        Normals[B] += Normal;
-        Normals[C] += Normal;
-    }
-    for (FVector& Normal : Normals)
-    {
-        Normal.Normalize();
-    }
-    auto* Ridges = NewObject<UProceduralMeshComponent>(this);
-    Ridges->SetupAttachment(ParkRoot);
-    Ridges->CreateMeshSection_LinearColor(0, Vertices, Indices, Normals, UVs, {}, {}, false);
-    if (Surface)
-    {
-        auto* Ground = UMaterialInstanceDynamic::Create(Surface, Ridges);
-        Ground->SetVectorParameterValue(TEXT("Tint"), FLinearColor(0.10f, 0.145f, 0.085f));
-        Ridges->SetMaterial(0, Ground);
-    }
-    Ridges->SetCastShadow(false);
-    Ridges->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    Ridges->RegisterComponent();
-
     FRandomStream Scenery(41981);
     // Stagger the wooded perimeter, with the south entry kept open.
     for (int32 I = 0; I < 132; ++I)

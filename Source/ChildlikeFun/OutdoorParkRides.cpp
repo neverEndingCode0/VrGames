@@ -69,25 +69,14 @@ void AOutdoorParkMode::BuildCoaster(FVector C)
         FCoasterCar& Rig = CoasterCars[Row];
         Rig.StartDistance = Car.X - Route[0].X;
         Rig.RestFrame = SampleCoaster(Rig.StartDistance);
-        RecordingCar = Row;
-        Box(EColor::Steel, Car + FVector(-6,0,-24), {174,132,30});
-        Form(EForm::Sphere, EColor::Coral, Car + FVector(24,0,3), {161,154,84});
-        Form(EForm::Sphere, EColor::Cream, Car + FVector(43,0,13), {137,151,32});
-        for (double Side : {-1.0, 1.0})
+        Rig.Body = PlaceSceneryProp(ParkRoot, TEXT("/Game/RealScenery/CoasterCar/CoasterCar/StaticMeshes/CoasterCar"),
+            Rig.RestFrame.GetLocation(), Rig.RestFrame.Rotator().Yaw, 1.0f);
+        if (Rig.Body)
         {
-            Form(EForm::Sphere, EColor::Coral, Car + FVector(-29, Side * 60, 23), {131,51,69});
-            Form(EForm::Sphere, EColor::Steel, Car + FVector(-45, Side * 34, 65), {39,58,102}, FRotator(8,0,0));
-            Beam(EColor::Gold, Car + FVector(37,Side*57,25), Car + FVector(37,Side*57,65), 9);
-            for (double Axle : {-56.0, 55.0})
-            {
-                const FVector Wheel = Car + FVector(Axle, Side * 65, -46);
-                Form(EForm::Cylinder, EColor::Steel, Wheel, {35,35,16}, FRotator(0,0,90));
-                Form(EForm::Cylinder, EColor::Gold, Wheel + FVector(0,Side*9,0), {13,13,4}, FRotator(0,0,90));
-            }
+            Rig.RestFrame.SetScale3D(FVector(1.52, 1.95, 1.52));
+            Rig.Body->SetRelativeTransform(Rig.RestFrame);
         }
-        Beam(EColor::Steel, Car + FVector(37,-57,65), Car + FVector(37,57,65), 13);
     }
-    RecordingCar = INDEX_NONE;
     for (int32 Index = 0; Index < 11; ++Index)
     {
         const double X = -610 + Index * 116;
@@ -95,6 +84,15 @@ void AOutdoorParkMode::BuildCoaster(FVector C)
         {
             const FVector Edge = Station + FVector(X,Side * 150,25);
             Box(EColor::Gold, Edge, {62,18,4});
+        }
+    }
+    for (double Side : {-1.0, 1.0})
+    {
+        for (int32 Board = 0; Board < 18; ++Board)
+        {
+            const double Y = (Board + 0.5) * 18.0;
+            Box(EColor::Wood, Station + FVector(0,Side*Y,395+(325-Y)*0.25-14),
+                {1395,17.5,4}, FRotator(0,0,Side*14));
         }
     }
     for (double X : {-440.0, 0.0, 440.0})
@@ -105,6 +103,21 @@ void AOutdoorParkMode::BuildCoaster(FVector C)
     for (int32 Index = 28; Index < 83; Index += 2)
     {
         Form(EForm::Sphere, EColor::Glow, Rail[Index] + FVector(0,0,143), {31, 31, 31}, FRotator::ZeroRotator, true);
+    }
+    for (double Side : {-1.0, 1.0})
+    {
+        for (int32 Bay = 0; Bay < 4; ++Bay)
+        {
+            const double X = -414 + Bay * 213;
+            for (double Edge : {-1.0, 1.0})
+            {
+                const FVector Post = Station + FVector(X+Edge*72,Side*173,24);
+                Tube(EColor::Steel, Post, Post + FVector(0,0,76), 5);
+                Disk(EColor::Steel, Post + FVector(0,0,2), 7, 4);
+            }
+            Tube(EColor::Steel, Station + FVector(X-72,Side*173,100),
+                Station + FVector(X+72,Side*173,100), 5);
+        }
     }
     Sign(Station + FVector(-660, -190, 282), TEXT("过山车"));
     Views[1] = {Station + FVector(-730, -228, 181), Station + FVector(475, 28, 140)};
@@ -148,24 +161,17 @@ void AOutdoorParkMode::UpdateCoaster(float DeltaSeconds)
         return;
     }
 
-    TSet<UInstancedStaticMeshComponent*> Changed;
     for (const FCoasterCar& Car : CoasterCars)
     {
-        const FTransform Frame = SampleCoaster(Car.StartDistance + CoasterDistance);
-        for (const FRidePart& Part : Car.Parts)
+        if (Car.Body)
         {
-            Part.Mesh->UpdateInstanceTransform(Part.Instance, Part.Rest.GetRelativeTransform(Car.RestFrame) * Frame,
-                false, false, true);
-            Changed.Add(Part.Mesh);
+            const FTransform Frame = SampleCoaster(Car.StartDistance + CoasterDistance);
+            Car.Body->SetRelativeLocationAndRotation(Frame.GetLocation(), Frame.GetRotation());
         }
-    }
-    for (UInstancedStaticMeshComponent* Mesh : Changed)
-    {
-        Mesh->MarkRenderStateDirty();
     }
 
     const FTransform Seat = SampleCoaster(Lead.StartDistance + CoasterDistance);
-    const FVector Eye = Seat.TransformPosition(FVector(43, 0, 222));
+    const FVector Eye = Seat.TransformPosition(FVector(25, 0, 126));
     const FRotator RailHeading = Seat.Rotator();
     const FRotator Heading(bWasXR ? 0 : FMath::Clamp(RailHeading.Pitch, -12.0, 12.0), RailHeading.Yaw, 0);
     ViewCamera->SetActorLocationAndRotation(Eye - FVector(0, 0, bWasXR ? 155 : 0), Heading);
@@ -183,18 +189,12 @@ void AOutdoorParkMode::StopCoaster()
     {
         return;
     }
-    TSet<UInstancedStaticMeshComponent*> Changed;
     for (const FCoasterCar& Car : CoasterCars)
     {
-        for (const FRidePart& Part : Car.Parts)
+        if (Car.Body)
         {
-            Part.Mesh->UpdateInstanceTransform(Part.Instance, Part.Rest, false, false, true);
-            Changed.Add(Part.Mesh);
+            Car.Body->SetRelativeTransform(Car.RestFrame);
         }
-    }
-    for (UInstancedStaticMeshComponent* Mesh : Changed)
-    {
-        Mesh->MarkRenderStateDirty();
     }
     bCoasterActive = false;
     CoasterDistance = 0;
@@ -432,7 +432,7 @@ void AOutdoorParkMode::BuildSwingForecourt(FVector Origin, double HalfWidth)
 {
     // Visitors enter from negative X. Keep the queue, exit and booth
     // outside the moving assembly so each can be read from the approach.
-    Box(EColor::Cream, Origin + FVector(-245,0,7), {512, 2*HalfWidth, 21});
+    Box(EColor::Paving, Origin + FVector(-245,0,7), {512, 2*HalfWidth, 21});
     const double QueueY = -HalfWidth + 160;
     for (int32 Lane = 0; Lane < 4; ++Lane)
     {
@@ -449,6 +449,17 @@ void AOutdoorParkMode::BuildSwingForecourt(FVector Origin, double HalfWidth)
     Box(EColor::Teal, Booth + FVector(0,0,248), {235,259,25});
     Box(EColor::Steel, Booth + FVector(-103,0,169), {9,166,83});
     Box(EColor::Water, Booth + FVector(-108,0,172), {8,145,72});
+    Box(EColor::Wood, Booth + FVector(-119,0,126), {36,191,8});
+    for (int32 Plank = -5; Plank <= 5; ++Plank)
+    {
+        Box(EColor::Wood, Booth + FVector(-103,Plank*19,67), {6,18.5,106});
+    }
+    for (double Side : {-1.0,1.0})
+    {
+        Box(EColor::Wood, Booth + FVector(-104,Side*103,131), {12,12,222});
+        Box(EColor::Steel, Booth + FVector(-109,Side*81,172), {10,5,88});
+    }
+    Box(EColor::Wood, Booth + FVector(-104,0,226), {8,214,21});
     for (double Offset : {-76.0,0.0,76.0})
     {
         Box(EColor::Teal, Booth + FVector(-114,Offset,172), {9,6,80});
@@ -471,19 +482,58 @@ void AOutdoorParkMode::BuildPirateShip(FVector C)
             const FVector Foot(X, 735 * Side, 105);
             Box(EColor::Cream, C + Foot - FVector(0,0,53), {190,210,106});
             Box(EColor::Steel, C + Foot, {106,120,16});
-            Beam(EColor::Teal, C + Foot, C + FVector(X,0,Axle), 73);
+            const FVector Lower = C + Foot;
+            const FVector Upper = C + FVector(X,0,Axle);
+            Tube(EColor::Teal, Lower, Upper, 60);
+            const FVector Axis = (Upper - Lower).GetSafeNormal();
+            for (double T : {0.06, 0.47, 0.81})
+            {
+                const FVector Joint = FMath::Lerp(Lower, Upper, T);
+                Tube(EColor::Steel, Joint - Axis * 4, Joint + Axis * 4, 70);
+            }
+            for (double DX : {-43.0, 43.0})
+            {
+                for (double DY : {-48.0, 48.0})
+                {
+                    Disk(EColor::Steel, Lower + FVector(DX,DY,12), 6, 8);
+                }
+            }
         }
-        Beam(EColor::Teal, C + FVector(X,-430,622), C + FVector(X,430,622), 46);
+        Tube(EColor::Teal, C + FVector(X,-430,622), C + FVector(X,430,622), 30);
+        for (double Side : {-1.0, 1.0})
+        {
+            Tube(EColor::Steel, C + FVector(X,Side*422,622), C + FVector(X,0,882), 13);
+        }
+        Tube(EColor::Steel, C + FVector(X-50,0,Axle), C + FVector(X+50,0,Axle), 136);
     }
-    Beam(EColor::Teal, C + FVector(-305,0,Axle), C + FVector(305,0,Axle), 105);
+    Tube(EColor::Steel, C + FVector(-332,0,Axle), C + FVector(332,0,Axle), 89);
     Form(EForm::Cylinder, EColor::Gold, C + FVector(-65,0,Axle), {179,179,165}, FRotator(90,0,0));
-    constexpr double HalfHull = 697;
     for (double Side : {-1.0, 1.0})
     {
-        Box(EColor::Cream, C + FVector(Side*330,0,126), {377,1130,126});
+        const double DeckX = Side * 374;
+        for (int32 Board = -23; Board <= 23; ++Board)
+        {
+            Box(EColor::Wood, C + FVector(DeckX,Board*24,182), {248,23.4,10});
+        }
+        for (double Edge : {-1.0, 1.0})
+        {
+            Box(EColor::Steel, C + FVector(DeckX+Edge*110,0,167), {13,1130,20});
+            for (double Y : {-492.0,-246.0,0.0,246.0,492.0})
+            {
+                const FVector Leg = C + FVector(DeckX+Edge*110,Y,0);
+                Box(EColor::Paving, Leg + FVector(0,0,31), {64,62,62});
+                Box(EColor::Wood, Leg + FVector(0,0,111), {24,24,100});
+            }
+        }
         for (int32 Step = 0; Step < 7; ++Step)
         {
-            Box(EColor::Cream, C + FVector(Side * (547 + Step * 25), 0, 112 - Step * 15), {28,277,32});
+            const FVector Tread = C + FVector(Side * (517 + Step * 29), 0, 168 - Step * 21);
+            Box(EColor::Wood, Tread, {32,230,13});
+            Box(EColor::Steel, Tread + FVector(Side*13,0,6), {4,230,3});
+        }
+        for (double Y : {-86.0,86.0})
+        {
+            Beam(EColor::Wood, C + FVector(Side*505,Y,154), C + FVector(Side*700,Y,6), 14);
         }
         Fence(C + FVector(Side*498,-890,20), C + FVector(Side*498,-180,20));
         Fence(C + FVector(Side*498,180,20), C + FVector(Side*498,890,20));
@@ -492,72 +542,28 @@ void AOutdoorParkMode::BuildPirateShip(FVector C)
     {
         Fence(C + FVector(-522,Y,20), C + FVector(522,Y,20));
     }
-    constexpr int32 HullLengthSteps = 32;
-    constexpr int32 HullCrossSteps = 12;
-    TArray<FVector> HullVertices, HullNormals;
-    TArray<int32> HullTriangles;
-    TArray<FVector2D> HullUV;
     SwingRides[0].Pivot = C + FVector(0,0,Axle);
     SwingRides[0].SeatEye = C + FVector(-56, 48, 319);
     RecordingSwing = 0;
     for (double Side : {-1.0, 1.0})
     {
-        Beam(EColor::Gold, C + FVector(0,0,Axle-60), C + FVector(0,Side*470,266), 61);
-    }
-    for (int32 Station = 0; Station <= HullLengthSteps; ++Station)
-    {
-        const double U = double(Station) / HullLengthSteps;
-        const double T = 2.0 * U - 1.0;
-        const double Y = T * HalfHull;
-        const double Breadth = 197.0 * FMath::Sqrt(FMath::Max(0.0001, 1.0 - T*T));
-        const double Height = 84 + T*T * 155;
-        for (int32 Perimeter = 0; Perimeter <= HullCrossSteps; ++Perimeter)
+        for (double X : {-137.0, 137.0})
         {
-            const double V = double(Perimeter) / HullCrossSteps;
-            HullVertices.Add(C + FVector(Breadth * FMath::Cos(UE_DOUBLE_PI * V), Y,
-                Height + 91 * (1.0 - FMath::Sin(UE_DOUBLE_PI * V))));
-            HullNormals.Add(FVector(FMath::Cos(UE_DOUBLE_PI * V), 0.65 * T, -FMath::Sin(UE_DOUBLE_PI * V)).GetSafeNormal());
-            HullUV.Add({U * 3, V});
-            if (Station && Perimeter)
-            {
-                const int32 D = HullVertices.Num() - 1;
-                const int32 B = D - HullCrossSteps - 1;
-                HullTriangles.Append({B-1, D, B, B-1, D-1, D});
-            }
-        }
-        if (Station)
-        {
-            const int32 End = HullVertices.Num() - 1;
-            const int32 Stride = HullCrossSteps + 1;
-            Beam(EColor::Gold, HullVertices[End - Stride], HullVertices[End], 8);
-            Beam(EColor::Gold, HullVertices[End - Stride - HullCrossSteps], HullVertices[End - HullCrossSteps], 8);
+            const FVector Lug = C + FVector(X,Side*435,268);
+            Tube(EColor::Steel, C + FVector(X,0,Axle-16), Lug, 17);
+            Tube(EColor::Gold, Lug-FVector(13,0,0), Lug+FVector(13,0,0), 38);
         }
     }
-    auto* Hull = NewObject<UProceduralMeshComponent>(this);
-    Hull->SetupAttachment(ParkRoot);
-    Hull->CreateMeshSection_LinearColor(0, HullVertices, HullTriangles, HullNormals, HullUV, {}, {}, false);
-    if (OakSurface)
-    {
-        auto* Varnish = UMaterialInstanceDynamic::Create(OakSurface, Hull);
-        Varnish->SetVectorParameterValue(TEXT("Tint"), FLinearColor(0.64f, 0.25f, 0.13f));
-        Hull->SetMaterial(0, Varnish);
-    }
-    Hull->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    Hull->RegisterComponent();
-    PirateHull = Hull;
-    for (int32 Row = -4; Row <= 4; ++Row)
-    {
-        const double Y = Row * 104.0;
-        const double Rise = 62.0 * FMath::Square(Y / 450);
-        Box(EColor::Coral, C + FVector(0,Y,186+Rise), {295,60,27});
-        Box(EColor::Wood, C + FVector(0,Y+26,221+Rise), {295,16,68});
-        Beam(EColor::Steel, C + FVector(-148,Y-21,237+Rise), C + FVector(148,Y-21,237+Rise), 8);
-    }
+    PirateHull = NewObject<USceneComponent>(this);
+    PirateHull->SetupAttachment(ParkRoot);
+    PirateHull->RegisterComponent();
+    PlaceSceneryProp(PirateHull, TEXT("/Game/RealScenery/PirateShip/PirateShip/StaticMeshes/PirateShip"),
+        C + FVector(0, 0, 82), 0, 1.0f);
     RecordingSwing = INDEX_NONE;
     BuildSwingForecourt(C + FVector(-590,0,0), 710);
     Pavilion(C + FVector(-632,-770,0), {520,370}, 258, EColor::Teal);
     Sign(C + FVector(-753,-735,222), TEXT("海盗船"));
-    Views[7] = {C + FVector(-2110, -38, 171), C + FVector(0, 0, 694)};
+    Views[7] = {C + FVector(-1980, -545, 235), C + FVector(0, 0, 640)};
 }
 
 void AOutdoorParkMode::BuildGiantPendulum(FVector C)
