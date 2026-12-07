@@ -625,6 +625,9 @@ bool UChildlikeToyScene::NudgeShowcaseTrack(FShowcaseTrack& Track)
     Track.bStalled = false;
     Track.LastProgress = ShowcaseTime;
     Tile.Body->WakeAllRigidBodies();
+    // Start the push around the hinge even when a fallen neighbor pins the lower edge.
+    const FVector HingeAxis = Tile.Rest.GetRotation().GetRightVector();
+    Tile.Body->AddAngularImpulseInRadians(HingeAxis * 3.0, NAME_None, true);
     Tile.Body->AddImpulseAtLocation(Tile.Rest.GetRotation().GetForwardVector() * 2.15,
         Tile.Body->GetComponentLocation() + FVector(0, 0, 3.0));
     UE_LOG(LogTemp, Display, TEXT("CHILDLIKE SHOWCASE CONTINUED ROOM %d TILE %d"), Track.Room, Front + 1);

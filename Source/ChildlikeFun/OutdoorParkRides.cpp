@@ -330,21 +330,52 @@ void AOutdoorParkMode::BuildCarousel(FVector C)
     Form(EForm::Cone, EColor::Coral, C + FVector(0,0,815), {1590, 1590, 326});
     Form(EForm::Sphere, EColor::Gold, C + FVector(0,0,1002), {104, 104, 104});
     Hoop(EColor::Cream, C + FVector(0,0,638), FVector::ForwardVector, FVector::RightVector, 779, 32);
+    CarouselDrive = NewObject<USceneComponent>(this);
+    CarouselDrive->SetupAttachment(ParkRoot);
+    CarouselDrive->SetRelativeLocation(C);
+    CarouselDrive->RegisterComponent();
     for (int32 Index = 0; Index < 12; ++Index)
     {
         const double A = Index * UE_DOUBLE_TWO_PI / 12;
         const FVector Foot = C + XY(A, Index % 2 ? 480 : 610);
         const FRotator Along(0, FMath::RadiansToDegrees(A) + 90, 0);
+        bRecordingCarousel = true;
         Beam(EColor::Gold, Foot + FVector(0,0,117), Foot + FVector(0,0,628), 13);
         Form(EForm::Sphere, EColor::Cream, Foot + FVector(0,0,223), {185, 66, 88}, Along);
         const FVector Forward = Along.Vector();
-        Form(EForm::Sphere, EColor::Cream, Foot + Forward * 74 + FVector(0,0,274), {72, 43, 92}, Along);
-        Form(EForm::Sphere, EColor::Coral, Foot + FVector(0,0,264), {81, 64, 29}, Along);
-        for (double Leg : {-1.0, 1.0})
+        const FVector Right = Along.RotateVector(FVector::RightVector);
+        const auto HorsePoint = [&](double X, double Y, double Z)
         {
-            Beam(EColor::Cream, Foot + Forward * Leg * 55 + FVector(0,0,212),
-                Foot + Forward * Leg * 77 + FVector(0,0,139), 22);
+            return Foot + Forward * X + Right * Y + FVector(0, 0, Z);
+        };
+        const EColor Tack = Index % 2 ? EColor::Teal : EColor::Coral;
+        Form(EForm::Sphere, EColor::Cream, HorsePoint(60, 0, 261), {58, 45, 100}, Along);
+        Form(EForm::Sphere, EColor::Wood, HorsePoint(52, 0, 282), {30, 41, 70}, Along);
+        Form(EForm::Sphere, EColor::Cream, HorsePoint(85, 0, 303), {78, 43, 46}, Along);
+        Form(EForm::Sphere, Tack, HorsePoint(108, 0, 300), {10, 41, 39}, Along);
+        Form(EForm::Sphere, Tack, HorsePoint(-7, 0, 259), {85, 69, 32}, Along);
+        Beam(EColor::Wood, HorsePoint(-77, 0, 233), HorsePoint(-110, 0, 194), 19);
+        Beam(EColor::Wood, HorsePoint(-110, 0, 194), HorsePoint(-125, 0, 183), 12);
+        for (double Side : {-1.0, 1.0})
+        {
+            Form(EForm::Cone, EColor::Cream, HorsePoint(65, Side * 12, 333), {16, 13, 30}, Along);
+            Form(EForm::Sphere, EColor::DarkLeaf, HorsePoint(84, Side * 21, 308), {7, 4, 7}, Along);
+            for (double Leg : {-1.0, 1.0})
+            {
+                const FVector Knee = HorsePoint(Leg * 65 + Side * 14, Side * 17, 178);
+                const FVector Hoof = HorsePoint(Leg * 80 - Side * 9, Side * 17, 141);
+                Beam(EColor::Cream, HorsePoint(Leg * 55, Side * 17, 212), Knee, 17);
+                Beam(EColor::Cream, Knee, Hoof, 13);
+                Box(EColor::Wood, Hoof, {22, 15, 12}, Along);
+            }
         }
+        bRecordingCarousel = false;
+        const FVector Fascia = C + XY(A, 776) + FVector(0, 0, 649);
+        const FRotator Face(0, FMath::RadiansToDegrees(A), 0);
+        Box(Tack, Fascia, {17, 260, 42}, Face);
+        Form(EForm::Sphere, EColor::Gold, Fascia + Face.Vector() * 12, {12, 62, 31}, Face);
+        Beam(EColor::Cream, C + XY(A, 776) + FVector(0, 0, 686),
+            C + XY(A, 52) + FVector(0, 0, 969), 10);
         const FVector Lamp = C + XY(A, 758) + FVector(0,0,666);
         Form(EForm::Sphere, EColor::Gold, Lamp, {53,53,46});
         Form(EForm::Sphere, EColor::Glow, C + XY(A, 910 + Index * 9) + FVector(0,0,750 + Index * 43),
@@ -581,6 +612,15 @@ void AOutdoorParkMode::BuildDropTower(FVector C)
     {
         for (double Y : {-1.0,1.0})
         {
+            const FVector Base = C + FVector(123*X, 123*Y, 98);
+            Box(EColor::Steel, Base, {70, 70, 9});
+            for (double BoltX : {-24.0, 24.0})
+            {
+                for (double BoltY : {-24.0, 24.0})
+                {
+                    Disk(EColor::Gold, Base + FVector(BoltX, BoltY, 7), 4, 7);
+                }
+            }
             const FVector Column = C + FVector(123*X,123*Y,1535);
             Box(EColor::Coral, Column, {37,37,2890});
             Box(EColor::Gold, Column + FVector(-23,0,0), {12,22,2880});
@@ -597,7 +637,8 @@ void AOutdoorParkMode::BuildDropTower(FVector C)
     }
     Disk(EColor::Teal, C + FVector(0,0,3015), 255, 130);
     Form(EForm::Cone, EColor::Gold, C + FVector(0,0,3170), {492,492,260});
-    const FVector Gondola = C + FVector(0,0,2185);
+    bRecordingTower = true;
+    const FVector Gondola = C + FVector(0,0,135);
     Disk(EColor::Coral, Gondola, 380, 73);
     Disk(EColor::Gold, Gondola + FVector(0,0,53), 352, 26);
     for (int32 Index = 0; Index < 12; ++Index)
@@ -607,9 +648,85 @@ void AOutdoorParkMode::BuildDropTower(FVector C)
         const FRotator Facing(0, FMath::RadiansToDegrees(A), 0);
         Box(EColor::Steel, Seat, {103,96,41}, Facing);
         Box(EColor::Teal, Seat - Facing.Vector() * 37 + FVector(0,0,51), {25,81,100}, Facing);
+        for (double Side : {-1.0, 1.0})
+        {
+            const FVector Shoulder = Seat + Facing.RotateVector(FVector(-25, Side * 28, 74));
+            Beam(EColor::Gold, Shoulder, Shoulder + Facing.Vector() * 43 - FVector(0, 0, 48), 7);
+        }
+    }
+    bRecordingTower = false;
+    for (int32 Index = 0; Index < 12; ++Index)
+    {
+        const double A = UE_DOUBLE_TWO_PI * Index / 12;
         Form(EForm::Sphere, EColor::Glow, C + XY(A + Index * 0.19, 722) + FVector(0,0,380+Index*176),
             {46,46,76}, FRotator::ZeroRotator, true);
     }
     Fence(C + FVector(-800, -750, 0), C + FVector(-800, 750, 0));
+    // Covered switchback and a clear boarding aisle beside the tower.
+    const FVector Queue = C + FVector(-950, 620, 0);
+    Pavilion(Queue, {620, 520}, 250, EColor::Teal);
+    for (int32 Lane = 0; Lane < 4; ++Lane)
+    {
+        const FVector Start = Queue + FVector(-245 + (Lane % 2) * 85, -180 + Lane * 120, 24);
+        Fence(Start, Start + FVector(405, 0, 0), 94);
+    }
     Views[9] = {C + FVector(-2660,-390,181), C + FVector(0,0,1450)};
+}
+
+void AOutdoorParkMode::MoveTower(double Height)
+{
+    TSet<UInstancedStaticMeshComponent*> Changed;
+    for (const FRidePart& Part : TowerSeats)
+    {
+        FTransform Pose = Part.Rest;
+        Pose.AddToTranslation(FVector(0, 0, Height));
+        Part.Mesh->UpdateInstanceTransform(Part.Instance, Pose, false, false, true);
+        Changed.Add(Part.Mesh);
+    }
+    for (auto* Mesh : Changed)
+    {
+        Mesh->MarkRenderStateDirty();
+    }
+}
+
+void AOutdoorParkMode::UpdateTower(float DeltaSeconds)
+{
+    if (TowerTime < 0)
+    {
+        return;
+    }
+    const double Previous = TowerTime;
+    TowerTime += DeltaSeconds;
+    if (TowerTime >= 14)
+    {
+        MoveTower(0);
+        TowerTime = -1;
+        if (RideHint) RideHint->SetText(FText::FromString(TEXT("再来一次")));
+        return;
+    }
+    if (RideHint && Previous < 8 && TowerTime >= 8)
+    {
+        RideHint->SetText(FText::FromString(TEXT("捏合放行")));
+    }
+    const double Lift = FMath::SmoothStep(0.0, 8.0, TowerTime);
+    const double Drop = FMath::SmoothStep(12.0, 14.0, TowerTime);
+    MoveTower(2520 * Lift * (1 - Drop));
+}
+
+void AOutdoorParkMode::UpdateCarousel(float DeltaSeconds)
+{
+    if (CarouselTime < 0)
+    {
+        return;
+    }
+    CarouselTime += DeltaSeconds;
+    CarouselDrive->SetRelativeRotation(FRotator(0, 360 * FMath::SmoothStep(0.0, 12.0, CarouselTime), 0));
+    if (CarouselTime >= 12)
+    {
+        CarouselTime = -1;
+        if (RideHint)
+        {
+            RideHint->SetText(FText::FromString(TEXT("再来一次")));
+        }
+    }
 }

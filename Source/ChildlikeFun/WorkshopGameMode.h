@@ -245,7 +245,7 @@ private:
     TObjectPtr<UStaticMeshComponent> CardButtons[8];
 
     UPROPERTY()
-    TObjectPtr<UMaterialInstanceDynamic> ParkTileMaterials[6];
+    TObjectPtr<UMaterialInstanceDynamic> ParkTileMaterials[7];
 
     UPROPERTY()
     TObjectPtr<UMaterialInstanceDynamic> ParkBoardMaterial;

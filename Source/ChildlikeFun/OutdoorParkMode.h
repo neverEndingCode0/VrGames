@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/GameModeBase.h"
+#include "InputCoreTypes.h"
 #include "OutdoorParkMode.generated.h"
 
 class ACameraActor;
@@ -51,7 +52,12 @@ private:
     void Sign(FVector Location, const TCHAR* Caption, FRotator Facing = FRotator(0, 180, 0));
     void SetView(int32 Index);
     void UpdateAim();
+    void BuildDirectory();
+    void UpdateTower(float DeltaSeconds);
+    void MoveTower(double Height);
+    void UpdateCarousel(float DeltaSeconds);
     void Confirm();
+    void ConfirmTouch(ETouchIndex::Type Finger, FVector Position);
     void GoBack();
     void ToggleEffect();
     void ConnectStar(int32 Star);
@@ -78,11 +84,17 @@ private:
     UPROPERTY()
     TObjectPtr<UMaterialInterface> PavingSurface;
     UPROPERTY()
+    TObjectPtr<UMaterialInterface> SteelSurface;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> TurfSurface;
+    UPROPERTY()
     TObjectPtr<UStaticMesh> DomeMesh;
     UPROPERTY()
     TObjectPtr<UMaterialInterface> DomeMaterial;
     UPROPERTY()
     TObjectPtr<UTextRenderComponent> ReturnLabel;
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> AimDot;
     UPROPERTY()
     TObjectPtr<UTextRenderComponent> RideHint;
     UPROPERTY()
@@ -138,6 +150,15 @@ private:
     bool bAimSwingTarget = false;
     bool bAimSwingBoard = false;
     bool bSwingBraking = false;
+    UPROPERTY()
+    TArray<TObjectPtr<UTextRenderComponent>> DirectoryLabels;
+    UPROPERTY()
+    TObjectPtr<USceneComponent> CarouselDrive;
+    bool bRecordingCarousel = false;
+    double CarouselTime = -1;
+    TArray<FRidePart> TowerSeats;
+    bool bRecordingTower = false;
+    double TowerTime = -1;
     FVector Portals[9]{};
     int32 SelectedView = 0;
     int32 BuildingDistrict = 0;
@@ -149,6 +170,11 @@ private:
     bool bEffectVisible = false;
     bool bAimingReturn = false;
     bool bWasXR = false;
+    bool bEmulator = false;
+    TOptional<FVector2D> TouchAim;
+    double LastConfirmTime = -1;
+    FVector EmulatorHandPoint = FVector::ZeroVector;
+    bool bEmulatorHandAim = false;
     FString CaptureDirectory;
     int32 CaptureIndex = 0;
     double NextCaptureAt = 0;

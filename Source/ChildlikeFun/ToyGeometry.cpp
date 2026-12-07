@@ -28,6 +28,62 @@ T* CreatePart(AActor* Owner, USceneComponent* Parent, const FVector& Location, c
     Part->SetRelativeLocationAndRotation(Location, Rotation);
     return Part;
 }
+
+// A rounded box is sampled on each face so the seat edges catch the window light.
+void UpholsteredPad(USceneComponent* Parent, FVector Center, FVector Size, UMaterialInterface* Material,
+    FRotator Rotation = FRotator::ZeroRotator)
+{
+    const FVector Half = Size * 0.5;
+    const double Radius = FMath::Min(5.0, Half.GetMin() * 0.75);
+    const FVector Inner = Half - FVector(Radius);
+    TArray<FVector> Vertices, Normals;
+    TArray<FVector2D> UVs;
+    TArray<int32> Indices;
+    for (int32 Axis = 0; Axis < 3; ++Axis)
+    {
+        const int32 U = (Axis + 1) % 3;
+        const int32 V = (Axis + 2) % 3;
+        for (double Side : {-1.0, 1.0})
+        {
+            const int32 First = Vertices.Num();
+            const double Us[] = {-Half[U], -Inner[U], Inner[U], Half[U]};
+            const double Vs[] = {-Half[V], -Inner[V], Inner[V], Half[V]};
+            for (int32 J = 0; J < 4; ++J)
+            {
+                for (int32 I = 0; I < 4; ++I)
+                {
+                    FVector P;
+                    P[Axis] = Side * Half[Axis];
+                    P[U] = Us[I];
+                    P[V] = Vs[J];
+                    const FVector Core = P.BoundToBox(-Inner, Inner);
+                    const FVector N = (P - Core).GetSafeNormal();
+                    Vertices.Add(Core + N * Radius);
+                    Normals.Add(N);
+                    UVs.Emplace(Us[I] / 80.0, Vs[J] / 80.0);
+                    if (I && J)
+                    {
+                        const int32 D = First + 4 * J + I;
+                        if (Side > 0)
+                        {
+                            Indices.Append({D-5, D, D-4, D-5, D-1, D});
+                        }
+                        else
+                        {
+                            Indices.Append({D-5, D-4, D, D-5, D, D-1});
+                        }
+                    }
+                }
+            }
+        }
+    }
+    auto* Pad = CreatePart<UProceduralMeshComponent>(Parent->GetOwner(), Parent, Center, Rotation);
+    Pad->CreateMeshSection_LinearColor(0, Vertices, Indices, Normals, UVs, {}, {}, false);
+    Pad->SetMaterial(0, Material);
+    Pad->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Pad->RegisterComponent();
+}
+
 }
 
 UMaterialInterface* UChildlikeToyScene::Surface(FColor Tint, float Roughness, float Metallic, bool Wood)
@@ -196,11 +252,16 @@ void UChildlikeToyScene::BuildWorkshopBackdrop()
     WorkshopBackdrop = Pivot(FVector::ZeroVector, SceneRoot);
     UMaterialInterface* Oak = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/WorkshopOak.WorkshopOak"));
     UMaterialInterface* Plaster = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/WorkshopPlaster.WorkshopPlaster"));
-    UMaterialInterface* Floor = Finish(Plaster ? Plaster : Paint.Get(), FColor(214, 188, 152), 0.94f);
+    UMaterialInterface* Linen = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/ParkLinen.ParkLinen"));
+    auto* Floor = Finish(Oak ? Oak : WoodGrain.Get(), FColor(206, 169, 132), 0.83f);
+    Floor->SetScalarParameterValue(TEXT("Tiling"), 5);
     UMaterialInterface* Walls = Finish(Plaster ? Plaster : Paint.Get(), FColor(240, 219, 184), 0.94f);
     UMaterialInterface* Birch = Finish(Oak ? Oak : WoodGrain.Get(), FColor(217, 159, 97), 0.76f);
     UMaterialInterface* Gold = Surface(FColor(233, 173, 73), 0.85f);
-    UMaterialInterface* Jade = Surface(FColor(89, 120, 97), 0.86f);
+    auto* Jade = Finish(Linen ? Linen : Paint.Get(), FColor(123, 153, 133), 0.89f);
+    auto* Cushion = Finish(Linen ? Linen : Paint.Get(), FColor(234, 202, 155), 0.9f);
+    auto* Rug = Finish(Linen ? Linen : Paint.Get(), FColor(183, 111, 87), 0.95f);
+    Rug->SetScalarParameterValue(TEXT("Tiling"), 5);
     UMaterialInterface* Blue = Surface(FColor(102, 133, 156), 0.88f);
     UMaterialInterface* Red = Surface(FColor(179, 82, 61), 0.89f);
     UMaterialInterface* Cream = Surface(FColor(246, 223, 184), 0.88f);
@@ -280,56 +341,60 @@ void UChildlikeToyScene::BuildWorkshopBackdrop()
         const double Side = Index - 2.0;
         Plate({252, Side * 21, 226 + FMath::Abs(Side) * 3.4}, {2.6, 13, 19}, MutedColors[Index], FRotator(0, 0, Side * -12));
     }
-    UMaterialInterface* SignSurface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/InterfaceSurface.InterfaceSurface"));
-    UFont* SignFont = LoadObject<UFont>(nullptr, TEXT("/Game/Fonts/WorkshopChinese.WorkshopChinese"));
-    const auto ExhibitSign = [&](const FVector& Location, const TCHAR* Name, FColor Color, double Width)
+    // A framed landscape hangs above the reading nook, opposite a pair of floating shelves.
+    Plate({256, -147, 151}, {4, 92, 58}, Birch);
+    Plate({253.6, -147, 151}, {1, 83, 49}, Cream);
+    Plate({252.8, -147, 152}, {0.8, 73, 37}, Blue);
+    Cylinder(WorkshopBackdrop, {252.2, -166, 159}, 5.5f, 0.8f, Gold, FRotator(90, 0, 0));
+    Plate({252, -147, 142}, {1, 73, 10}, Jade);
+    UStaticMesh* Foliage = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+    for (int32 Shelf = 0; Shelf < 2; ++Shelf)
     {
-        Plate(Location, {3.6, Width, 23}, Birch);
-        Plate(Location + FVector(-2.0, 0, 0), {0.7, Width - 5, 18},
-            Finish(SignSurface ? SignSurface : Paint.Get(), Color, 0.8f))->SetCastShadow(false);
-        auto* Label = CreatePart<UTextRenderComponent>(GetOwner(), WorkshopBackdrop, Location + FVector(-2.5, 0, 0),
-            FRotator(0, 180, 0));
-        if (SignFont)
+        const double Z = 117 + 42 * Shelf;
+        Plate({248, 146, Z}, {19, 89, 3}, Birch);
+        for (int32 Book = 0; Book < 5; ++Book)
         {
-            Label->SetFont(SignFont);
+            const double Height = 15 + ((Book + Shelf) % 3) * 3;
+            Plate({247, 120 + Book * 5, Z + 1.5 + Height / 2}, {12, 4.5, Height},
+                MutedColors[(Book + Shelf) % UE_ARRAY_COUNT(MutedColors)]);
         }
-        Label->SetText(FText::FromString(Name));
-        Label->SetHorizontalAlignment(EHTA_Center);
-        Label->SetVerticalAlignment(EVRTA_TextCenter);
-        Label->SetWorldSize(8.0f);
-        Label->SetTextRenderColor(FColor(255, 242, 216));
-        Label->SetCastShadow(false);
-        Label->RegisterComponent();
-    };
-    ExhibitSign({254, -147, 184}, TEXT("童年玩具"), FColor(112, 54, 37), 76.0);
-    ExhibitSign({254, 147, 184}, TEXT("遥控赛车"), FColor(40, 74, 99), 76.0);
-    ExhibitSign({391, 0, 162}, TEXT("机关工坊"), FColor(53, 87, 69), 86.0);
-
-    // Colored wall panels tie the three displays to their furniture without adding collision.
-    Plate({257, -147, 42}, {4, 105, 80}, Red)->SetCastShadow(false);
-    Plate({257, 147, 42}, {4, 106, 80}, Blue)->SetCastShadow(false);
-    for (double Side : {-1.0, 1.0})
-    {
-        Plate({254, Side * 147, 81}, {8, 108, 3}, Birch)->SetCastShadow(false);
-        Plate({254, Side * 147, 6}, {8, 108, 3}, Birch)->SetCastShadow(false);
+        Cylinder(WorkshopBackdrop, {245, 168, Z + 7.5}, 6.5f, 12, Cream);
+        Shape(Foliage, WorkshopBackdrop, {245, 168, Z + 19}, {17, 18, 18}, Jade);
     }
-    // A stepped shelf gives the toy exhibit a readable silhouette at seated eye height.
-    Plate({159, -150, 61}, {34, 61, 11}, Birch);
-    Plate({171, -150, 72}, {12, 60, 12}, Birch);
-    Plate({168, -166, 83}, {12, 12, 10}, Red);
-    Plate({168, -146, 84}, {12, 12, 11}, Gold);
-    Plate({168, -127, 82}, {12, 12, 8}, Jade);
-    Plate({169, -133, 0.7}, {136, 89, 1.2}, Red);
+    // Reading nook along the living-room window. Keep the central play area clear.
+    Plate({147, -158, 13}, {146, 66, 19}, Birch);
+    UpholsteredPad(WorkshopBackdrop, {147, -184, 51}, {148, 15, 74}, Jade);
+    for (double End : {-1.0, 1.0})
+    {
+        UpholsteredPad(WorkshopBackdrop, {147 + 70 * End, -155, 36}, {13, 70, 48}, Jade);
+        UpholsteredPad(WorkshopBackdrop, {147 + 33 * End, -151, 31}, {63, 48, 17}, Jade);
+        UpholsteredPad(WorkshopBackdrop, {147 + 42 * End, -171, 59}, {31, 12, 31}, Cushion, FRotator(0, 0, -9));
+    }
+    Plate({122, -118, 0.7}, {162, 85, 1.2}, Rug);
+    for (double End : {-1.0, 1.0})
+    {
+        // Bound rug edges and parallel stitched borders sit just above the pile.
+        Plate({122 + End * 76, -118, 1.42}, {1.4, 81, 0.2}, Cushion);
+        Plate({122, -118 + End * 38, 1.42}, {152, 1.4, 0.2}, Cushion);
+    }
+    for (int32 Book = 0; Book < 6; ++Book)
+    {
+        UMaterialInterface* Cover = MutedColors[Book % UE_ARRAY_COUNT(MutedColors)];
+        const FVector Spine(378, -110 + Book * 4.5, 95);
+        Plate(Spine, {15, 3.8, 21.0 + Book % 3 * 2}, Cover);
+        Plate(Spine + FVector(-7.6, 0, 4), {0.5, 3.1, 1.2}, Cream);
+    }
+    Plate({380, -99, 82}, {26, 63, 5}, Birch);
+    Cylinder(WorkshopBackdrop, {241, -180, 4}, 17, 7, Birch);
+    Cylinder(WorkshopBackdrop, {241, -180, 74}, 2, 140, Birch);
+    Cylinder(WorkshopBackdrop, {241, -180, 151}, 21, 28, Cream);
     Plate({169, 138, 0.7}, {139, 97, 1.2}, Blue);
-    Plate({134, -147, 52}, {110, 63, 6}, Birch);
     Plate({151, 147, 51}, {102, 64, 43}, Blue);
     Plate({151, 147, 75}, {114, 73, 5}, Birch);
     Plate({151, 147, 78}, {103, 62, 1.4}, Asphalt);
     Plate({151, 147, 79}, {44, 24, 1.1}, Jade);
     for (double Side : {-1.0, 1.0})
     {
-        Cylinder(WorkshopBackdrop, {104, -147 + Side * 25, 25}, 4.0f, 50.0f, Birch);
-        Cylinder(WorkshopBackdrop, {164, -147 + Side * 25, 25}, 4.0f, 50.0f, Birch);
         Plate({151, 147 + Side * 29, 80}, {98, 3.4, 3.0}, Cream);
         Plate({151 + Side * 51, 147, 80}, {3.4, 58, 3.0}, Red);
     }
@@ -346,14 +411,6 @@ void UChildlikeToyScene::BuildWorkshopBackdrop()
         Box(ParkDisplayCar, {4.5, Side * 3.5, -1.1}, {3.3, 1.7, 3.4}, Asphalt);
         Box(ParkDisplayCar, {-4.5, Side * 3.5, -1.1}, {3.3, 1.7, 3.4}, Asphalt);
     }
-    Cylinder(WorkshopBackdrop, {103, -137, 62}, 6.2f, 11.0f, Red, FRotator(0, 0, 90));
-    Cylinder(WorkshopBackdrop, {103, -131, 62}, 5.1f, 1.0f, Gold, FRotator(0, 0, 90));
-    Cylinder(WorkshopBackdrop, {127, -148, 60}, 8.0f, 6.0f, Jade);
-    Cylinder(WorkshopBackdrop, {127, -148, 65}, 1.6f, 8.0f, Birch);
-    Plate({153, -142, 62}, {13, 13, 13}, Asphalt);
-    Plate({153, -142, 68.6}, {11, 11, 0.5}, Gold);
-    Plate({146.4, -142, 62}, {0.5, 11, 11}, Red);
-    Plate({153, -135.4, 62}, {11, 0.5, 11}, Blue);
     Plate({325, 0, 64}, {94, 123, 5}, Birch);
     Plate({325, 0, 30}, {61, 112, 64}, Birch);
     for (int32 Band = 0; Band < UE_ARRAY_COUNT(MutedColors); ++Band)

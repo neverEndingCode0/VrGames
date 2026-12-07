@@ -30,7 +30,7 @@ constexpr FColor Muted(194, 203, 201);
 constexpr FColor ParkInk(38, 37, 32);
 constexpr FColor ParkTiles[] = {
     FColor(239, 193, 112), FColor(223, 150, 128), FColor(172, 193, 145),
-    FColor(166, 191, 207), FColor(194, 164, 190), FColor(237, 168, 111)
+    FColor(166, 191, 207), FColor(194, 164, 190), FColor(237, 168, 111), FColor(166, 197, 183)
 };
 constexpr float ParkNotes[] = {0.84f, 1.06f, 1.26f};
 static_assert(UE_ARRAY_COUNT(ParkNotes) == UChildlikeToyScene::ParkStarCount);
@@ -631,11 +631,11 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
     const int32 Toy = bTrial ? Trials.GetToy() : bEmulatorTableCar ? 2 : HeldToy;
     if (Toy == INDEX_NONE)
     {
-        Card.Title = TEXT("童年乐园");
+        Card.Title = TEXT("家庭玩具室");
         const bool bStarted = Journey->Chapter != EWorkshopChapter::Toys || Journey->NextToyRound > 0;
         Card.Detail = bJourneySaveFailed ? TEXT("进度待保存")
             : bEmulatorGaze ? TEXT("鼠标瞄准 · 左键确认") : TEXT("瞄准 · 捏一下");
-        Card.Add(TEXT("游乐园预览"), EPlayAction::ExploreOutdoorPark);
+        Card.Add(TEXT("去游乐园"), EPlayAction::ExploreOutdoorPark);
         Card.Add(Journey->Chapter == EWorkshopChapter::Complete ? TEXT("查看通关") : bStarted ? TEXT("继续游玩") : TEXT("开始游玩"),
             EPlayAction::ResumeJourney);
         Card.Add(TEXT("遥控赛车"), EPlayAction::StartRace);

@@ -10,6 +10,8 @@
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
+#include "EnhancedInputComponent.h"
+#include "InputAction.h"
 #include "Engine/Font.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/StaticMesh.h"
@@ -26,6 +28,7 @@
 #include "UObject/ConstructorHelpers.h"
 
 #if PLATFORM_ANDROID
+#include <sys/system_properties.h>
 #include "AndroidPermissionFunctionLibrary.h"
 #include "EyeTrackerFunctionLibrary.h"
 #endif
@@ -34,15 +37,15 @@ namespace
 {
 constexpr int32 XRLayer = 1000;
 constexpr int32 DistrictBatchSize = 128;
-constexpr FColor Palette[] = {
+constexpr FColor ParkPalette[] = {
     FColor(201, 162, 124), FColor(244, 221, 178), FColor(141, 88, 51),
     FColor(182, 72, 58), FColor(49, 113, 111), FColor(214, 164, 78),
-    FColor(55, 77, 128), FColor(56, 60, 70), FColor(66, 148, 172),
+    FColor(55, 77, 128), FColor(152, 155, 159), FColor(66, 148, 172),
     FColor(110, 130, 67), FColor(80, 106, 46), FColor(119, 139, 63),
     FColor(209, 131, 145), FColor(130, 235, 245), FColor(154, 99, 77),
     FColor(57, 77, 47), FColor(204, 92, 123), FColor(255, 209, 140), FColor(245, 240, 234)
 };
-const TCHAR* Names[] = {TEXT("过山车"), TEXT("摩天轮"), TEXT("激流勇进"), TEXT("碰碰车"),
+const TCHAR* RideNames[] = {TEXT("过山车"), TEXT("摩天轮"), TEXT("激流勇进"), TEXT("碰碰车"),
     TEXT("旋转木马"), TEXT("飞椅"), TEXT("海盗船"), TEXT("大摆锤"), TEXT("跳楼机")};
 }
 
@@ -69,10 +72,17 @@ AOutdoorParkMode::AOutdoorParkMode()
 void AOutdoorParkMode::BeginPlay()
 {
     Super::BeginPlay();
+#if PLATFORM_ANDROID
+    char EmulatorProperty[PROP_VALUE_MAX] = {};
+    __system_property_get("ro.kernel.qemu", EmulatorProperty);
+    bEmulator = FCStringAnsi::Strcmp(EmulatorProperty, "1") == 0;
+#endif
     Surface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/ToySurface.ToySurface"));
     LightSurface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/InterfaceSurface.InterfaceSurface"));
     OakSurface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/WorkshopOak.WorkshopOak"));
     PavingSurface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/RealParkPavers.RealParkPavers"));
+    SteelSurface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/ParkBrushedSteel.ParkBrushedSteel"));
+    TurfSurface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/ParkTurf.ParkTurf"));
     SetActorHiddenInGame(false);
     AssemblePark();
     ViewCamera = GetWorld()->SpawnActor<ACameraActor>();
@@ -86,6 +96,19 @@ void AOutdoorParkMode::BeginPlay()
     FParse::Value(FCommandLine::Get(), TEXT("ParkCapture="), CaptureDirectory);
     if (CaptureDirectory.IsEmpty())
     {
+        AimDot = NewObject<UStaticMeshComponent>(this);
+        AimDot->SetupAttachment(ParkRoot);
+        AimDot->SetStaticMesh(Forms[int32(EForm::Sphere)]);
+        AimDot->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        AimDot->SetCastShadow(false);
+        AimDot->SetVisibility(false);
+        if (LightSurface)
+        {
+            auto* DotColor = UMaterialInstanceDynamic::Create(LightSurface, AimDot);
+            DotColor->SetVectorParameterValue(TEXT("Tint"), FLinearColor::White);
+            AimDot->SetMaterial(0, DotColor);
+        }
+        AimDot->RegisterComponent();
         ReturnLabel = NewObject<UTextRenderComponent>(this);
         ReturnLabel->SetupAttachment(ParkRoot);
         if (UFont* Font = LoadObject<UFont>(nullptr, TEXT("/Game/Fonts/WorkshopChinese.WorkshopChinese")))
@@ -113,16 +136,20 @@ void AOutdoorParkMode::Form(EForm Shape, EColor Finish, FVector Location, FVecto
     {
         return;
     }
-    const bool bMovingPart = RecordingSwing != INDEX_NONE || RecordingCar != INDEX_NONE;
+    const bool bMovingPart = RecordingSwing != INDEX_NONE || RecordingCar != INDEX_NONE || bRecordingTower || bRecordingCarousel;
     const int32 Layer = bMovingPart
-        ? -(RecordingSwing != INDEX_NONE ? RecordingSwing + 1 : 3) * DistrictBatchSize
+        ? -(RecordingSwing != INDEX_NONE ? RecordingSwing + 1 : bRecordingTower ? 4 : bRecordingCarousel ? 5 : 3) * DistrictBatchSize
         : bLights ? XRLayer + BuildingDistrict * DistrictBatchSize : 0;
     const int32 Key = Layer + int32(Shape) * 32 + int32(Finish);
     auto& Batch = Batches.FindOrAdd(Key);
     if (!Batch)
     {
         Batch = NewObject<UInstancedStaticMeshComponent>(this);
-        Batch->SetupAttachment(ParkRoot);
+        Batch->SetupAttachment(bRecordingCarousel ? CarouselDrive.Get() : ParkRoot.Get());
+        if (bRecordingCarousel)
+        {
+            Batch->SetRelativeLocation(-CarouselDrive->GetRelativeLocation());
+        }
         if (bMovingPart)
         {
             Batch->SetMobility(EComponentMobility::Movable);
@@ -137,11 +164,24 @@ void AOutdoorParkMode::Form(EForm Shape, EColor Finish, FVector Location, FVecto
         {
             Base = PavingSurface;
         }
+        else if (!bLights && Finish == EColor::Steel && SteelSurface)
+        {
+            Base = SteelSurface;
+        }
+        else if (!bLights && TurfSurface && (Finish == EColor::Lawn || Finish == EColor::Leaf
+            || Finish == EColor::Moss || Finish == EColor::DarkLeaf))
+        {
+            Base = TurfSurface;
+        }
         if (Base)
         {
             auto* Color = UMaterialInstanceDynamic::Create(Base, Batch);
-            Color->SetVectorParameterValue(TEXT("Tint"), FLinearColor(Palette[int32(Finish)]));
-            Color->SetScalarParameterValue(TEXT("Roughness"), Finish == EColor::Water ? 0.20f : 0.66f);
+            Color->SetVectorParameterValue(TEXT("Tint"), FLinearColor(ParkPalette[int32(Finish)]));
+            if (Base == TurfSurface && Finish != EColor::Lawn)
+            {
+                Color->SetScalarParameterValue(TEXT("Tiling"), 1.0f / 48.0f);
+            }
+            Color->SetScalarParameterValue(TEXT("Roughness"), Finish == EColor::Water ? 0.20f : Finish == EColor::Wood ? 0.74f : 0.44f);
             Batch->SetMaterial(0, Color);
         }
         Batch->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -151,7 +191,11 @@ void AOutdoorParkMode::Form(EForm Shape, EColor Finish, FVector Location, FVecto
     }
     const FTransform Rest(Rotation, Location, Dimensions / 100.0);
     const int32 Instance = Batch->AddInstance(Rest);
-    if (RecordingSwing != INDEX_NONE)
+    if (bRecordingTower)
+    {
+        TowerSeats.Add({Batch.Get(), Instance, Rest});
+    }
+    else if (RecordingSwing != INDEX_NONE)
     {
         SwingRides[RecordingSwing].Parts.Add({Batch.Get(), Instance, Rest});
     }
@@ -397,7 +441,7 @@ void AOutdoorParkMode::AssemblePark()
         const FVector Side = FVector::CrossProduct(FVector::UpVector, In);
         const FRotator Face = (-In).Rotation();
         Portals[Index] = In * 2440 + FVector(0, 0, 148);
-        Sign(Portals[Index], Names[Index], Face);
+        Sign(Portals[Index], RideNames[Index], Face);
         Box(EColor::Wood, Portals[Index] - FVector(0,0,71), {20, 20, 143});
         const FVector PathStart = In * 2130;
         const FVector PathEnd = C * 0.94;
@@ -447,11 +491,49 @@ void AOutdoorParkMode::AssemblePark()
         }
     }
     BuildParkScenery();
+    BuildDirectory();
     Views[0] = {{-15900, -420, 6990}, {-850, 0, 455}};
+}
+
+void AOutdoorParkMode::BuildDirectory()
+{
+    // A visitor at the fountain can reach every district from one stationary map.
+    const FVector Board(-1790, 0, 156);
+    Box(EColor::Wood, Board, {12, 270, 122});
+    for (double Y : {-108.0, 108.0})
+    {
+        Box(EColor::Steel, Board + FVector(0, Y, -84), {12, 12, 140});
+    }
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(RideNames); ++Index)
+    {
+        const FVector Tile = Board + FVector(-8, (Index % 3 - 1) * 86, (1 - Index / 3) * 37);
+        Box(EColor::Teal, Tile, {5, 82, 33});
+        auto* Label = NewObject<UTextRenderComponent>(this);
+        Label->SetupAttachment(ParkRoot);
+        Label->SetRelativeLocationAndRotation(Tile - FVector(3, 0, 0), FRotator(0, 180, 0));
+        Label->SetFont(LoadObject<UFont>(nullptr, TEXT("/Game/Fonts/WorkshopChinese.WorkshopChinese")));
+        Label->SetWorldSize(15);
+        Label->SetHorizontalAlignment(EHTA_Center);
+        Label->SetVerticalAlignment(EVRTA_TextCenter);
+        Label->SetText(FText::FromString(RideNames[Index]));
+        Label->SetCastShadow(false);
+        Label->RegisterComponent();
+        DirectoryLabels.Add(Label);
+    }
 }
 
 void AOutdoorParkMode::SetView(int32 Index)
 {
+    if (CarouselTime >= 0)
+    {
+        CarouselDrive->SetRelativeRotation(FRotator::ZeroRotator);
+        CarouselTime = -1;
+    }
+    if (TowerTime >= 0)
+    {
+        MoveTower(0);
+        TowerTime = -1;
+    }
     StopSwingRide();
     StopCoaster();
     if (bEffectVisible)
@@ -467,6 +549,11 @@ void AOutdoorParkMode::SetView(int32 Index)
         const auto& View = Views[Index];
         FVector Eye = View.Eye;
         FRotator Rotation = (View.LookAt - View.Eye).Rotation();
+        if (Index == 0 && CaptureDirectory.IsEmpty())
+        {
+            Eye = FVector(-2080, 0, 181);
+            Rotation = FRotator::ZeroRotator;
+        }
         if (UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayEnabled())
         {
             Rotation.Pitch = 0;
@@ -486,10 +573,10 @@ void AOutdoorParkMode::SetView(int32 Index)
             const bool bXR = UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayEnabled();
             const FVector Panel = Eye + Rotation.RotateVector(FVector(155, -62, bXR ? 103 : -45));
             ReturnLabel->SetWorldLocationAndRotation(Panel, (Eye - Panel).Rotation());
-            ReturnLabel->SetText(FText::FromString(Index == 0 ? TEXT("回主页") : TEXT("回广场")));
+            ReturnLabel->SetText(FText::FromString(Index == 0 ? TEXT("回到家中") : TEXT("回广场")));
             RideHint->SetWorldLocationAndRotation(Panel + Rotation.RotateVector(FVector(0, 94, 0)), (Eye - Panel).Rotation());
-            RideHint->SetVisibility(Index == 1 || Index == 2 || Index == 7 || Index == 8);
-            RideHint->SetText(FText::FromString(Index == 2 ? TEXT("看向星星 · 捏合连线  0 / 3") : TEXT("乘坐 · 捏合确认")));
+            RideHint->SetVisibility(Index == 1 || Index == 2 || Index == 7 || Index == 8 || Index == 9 || Index == 5);
+            RideHint->SetText(FText::FromString(Index == 5 ? TEXT("启动木马") : Index == 9 ? TEXT("启动升降") : Index == 2 ? TEXT("看向星星 · 捏合连线  0 / 3") : TEXT("乘坐 · 捏合确认")));
         }
     }
     if (Index == 2)
@@ -509,19 +596,44 @@ void AOutdoorParkMode::UpdateAim()
     FRotator Rotation;
     PC->GetPlayerViewPoint(Origin, Rotation);
     FVector Direction = Rotation.Vector();
-    if (!bWasXR)
+    if (bEmulator && bEmulatorHandAim)
     {
-        PC->DeprojectMousePositionToWorld(Origin, Direction);
+        const FVector HandRay = EmulatorHandPoint - Origin;
+        if (HandRay.SizeSquared() > 144 && (HandRay.GetSafeNormal() | Direction) > 0.4)
+        {
+            Direction = HandRay.GetSafeNormal();
+        }
+    }
+    if (!bWasXR || bEmulator)
+    {
+        FVector MouseOrigin, MouseDirection;
+        const bool bScreenAim = TouchAim.IsSet()
+            ? PC->DeprojectScreenPositionToWorld(TouchAim->X, TouchAim->Y, MouseOrigin, MouseDirection)
+            : (!bEmulatorHandAim || !bEmulator) && PC->DeprojectMousePositionToWorld(MouseOrigin, MouseDirection);
+        if (bScreenAim)
+        {
+            Origin = MouseOrigin;
+            Direction = MouseDirection;
+        }
     }
 #if PLATFORM_ANDROID
     FEyeTrackerGazeData Gaze;
-    if (UEyeTrackerFunctionLibrary::GetGazeData(Gaze) && Gaze.ConfidenceValue > 0.5f
+    if (bWasXR && !bEmulator && UEyeTrackerFunctionLibrary::GetGazeData(Gaze) && Gaze.ConfidenceValue > 0.5f
         && !Gaze.GazeOrigin.ContainsNaN() && !Gaze.GazeDirection.ContainsNaN() && !Gaze.GazeDirection.IsNearlyZero())
     {
         Origin = Gaze.GazeOrigin;
         Direction = Gaze.GazeDirection.GetSafeNormal();
     }
 #endif
+    if (AimDot)
+    {
+        AimDot->SetVisibility(bWasXR);
+        if (bWasXR)
+        {
+            AimDot->SetWorldLocation(Origin + Direction * 90);
+            AimDot->SetWorldScale3D(FVector(0.006));
+        }
+    }
     FocusedView = INDEX_NONE;
     FocusedStar = INDEX_NONE;
     bAimingReturn = ReturnLabel && ((ReturnLabel->GetComponentLocation() - Origin).GetSafeNormal() | Direction) > 0.994;
@@ -529,6 +641,10 @@ void AOutdoorParkMode::UpdateAim()
         && ((SwingTarget->GetComponentLocation() - Origin).GetSafeNormal() | Direction) > 0.996;
     bAimSwingBoard = RideHint && RideHint->IsVisible()
         && ((RideHint->GetComponentLocation() - Origin).GetSafeNormal() | Direction) > 0.985;
+    if (RideHint && RideHint->IsVisible())
+    {
+        RideHint->SetTextRenderColor(bAimSwingBoard ? FColor(255, 207, 88) : FColor::White);
+    }
     if (ReturnLabel)
     {
         ReturnLabel->SetTextRenderColor(bAimingReturn ? FColor(255,207,88) : FColor(255,245,216));
@@ -536,13 +652,21 @@ void AOutdoorParkMode::UpdateAim()
     double Best = 0.996;
     if (SelectedView == 0)
     {
-        for (int32 Index = 0; Index < UE_ARRAY_COUNT(Portals); ++Index)
+        for (int32 Index = 0; Index < DirectoryLabels.Num(); ++Index)
         {
-            const double Score = (Portals[Index] - Origin).GetSafeNormal() | Direction;
-            if (Score > Best)
+            auto* Label = DirectoryLabels[Index].Get();
+            const FVector Center = Label->GetComponentLocation();
+            bool bHit = false;
+            if (Direction.X > UE_SMALL_NUMBER)
+            {
+                const double Distance = (Center.X - Origin.X) / Direction.X;
+                const FVector Offset = Origin + Direction * Distance - Center;
+                bHit = Distance > 0 && FMath::Abs(Offset.Y) <= 41 && FMath::Abs(Offset.Z) <= 16.5;
+            }
+            Label->SetTextRenderColor(bHit ? FColor(255, 196, 68) : FColor::White);
+            if (bHit)
             {
                 FocusedView = Index + 1;
-                Best = Score;
             }
         }
     }
@@ -561,8 +685,24 @@ void AOutdoorParkMode::UpdateAim()
     }
 }
 
+void AOutdoorParkMode::ConfirmTouch(ETouchIndex::Type Finger, FVector Position)
+{
+    if (bEmulator && Finger == ETouchIndex::Touch1)
+    {
+        TouchAim = FVector2D(Position);
+        Confirm();
+        TouchAim.Reset();
+    }
+}
+
 void AOutdoorParkMode::Confirm()
 {
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (CaptureDirectory.IsEmpty() && Now - LastConfirmTime < 0.12)
+    {
+        return;
+    }
+    LastConfirmTime = Now;
     UpdateAim();
     if (bAimingReturn)
     {
@@ -607,6 +747,26 @@ void AOutdoorParkMode::Confirm()
         if (FocusedStar != INDEX_NONE)
         {
             ConnectStar(FocusedStar);
+        }
+    }
+    else if (SelectedView == 5)
+    {
+        if (bAimSwingBoard && CarouselTime < 0)
+        {
+            CarouselTime = 0;
+            RideHint->SetText(FText::FromString(TEXT("旋转中")));
+        }
+    }
+    else if (SelectedView == 9)
+    {
+        if (bAimSwingBoard && TowerTime < 0)
+        {
+            TowerTime = 0;
+            RideHint->SetText(FText::FromString(TEXT("正在上升")));
+        }
+        else if (bAimSwingBoard && TowerTime >= 8 && TowerTime < 12)
+        {
+            TowerTime = 12;
         }
     }
     else if (SelectedView != 0)
@@ -874,8 +1034,21 @@ void AOutdoorParkMode::Tick(float DeltaSeconds)
             Binding.KeyDelegate.GetDelegateForManualSet().BindLambda([this, Index] { SetView(Index); });
             InputComponent->KeyBindings.Add(MoveTemp(Binding));
         }
+        if (auto* Enhanced = Cast<UEnhancedInputComponent>(InputComponent))
+        {
+            for (const TCHAR* Name : {TEXT("HandConfirmToy"), TEXT("GrabToy")})
+            {
+                const FString Path = FString::Printf(TEXT("/Game/Input/IA_%s.IA_%s"), Name, Name);
+                if (const auto* Action = LoadObject<UInputAction>(nullptr, *Path))
+                {
+                    Enhanced->BindAction(Action, ETriggerEvent::Started, this, &AOutdoorParkMode::Confirm);
+                }
+            }
+        }
+        InputComponent->BindKey(EKeys::Gamepad_FaceButton_Bottom, IE_Pressed, this, &AOutdoorParkMode::Confirm);
         InputComponent->BindKey(EKeys::E, IE_Pressed, this, &AOutdoorParkMode::Confirm);
         InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &AOutdoorParkMode::Confirm);
+        InputComponent->BindTouch(IE_Pressed, this, &AOutdoorParkMode::ConfirmTouch);
         InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &AOutdoorParkMode::GoBack);
     }
     const bool bXR = UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayEnabled();
@@ -892,9 +1065,11 @@ void AOutdoorParkMode::Tick(float DeltaSeconds)
         }
 #endif
     }
+    UpdateAim();
     if (bXR)
     {
-        UpdateAim();
+        bool bConfirmPinch = false;
+        bEmulatorHandAim = false;
         constexpr int32 Finger = int32(EHandKeypoint::IndexTip);
         constexpr int32 Thumb = int32(EHandKeypoint::ThumbTip);
         for (int32 Index = 0; Index < 2; ++Index)
@@ -904,15 +1079,26 @@ void AOutdoorParkMode::Tick(float DeltaSeconds)
                 Index == 0 ? EControllerHand::Left : EControllerHand::Right, Hand);
             const bool bTracked = Hand.bValid && Hand.TrackingStatus == ETrackingStatus::Tracked
                 && Hand.HandKeyLocations.IsValidIndex(Finger) && Hand.HandKeyLocations.IsValidIndex(Thumb);
+            if (bEmulator && bTracked)
+            {
+                EmulatorHandPoint = Hand.HandKeyLocations[Finger];
+                bEmulatorHandAim = true;
+            }
             const bool bPinched = bTracked && FVector::Dist(Hand.HandKeyLocations[Finger], Hand.HandKeyLocations[Thumb])
                 < (bWasPinched[Index] ? 3.2 : 2.2);
             if (bPinched && !bWasPinched[Index])
             {
-                Confirm();
+                bConfirmPinch = true;
             }
             bWasPinched[Index] = bPinched;
         }
+        if (bConfirmPinch)
+        {
+            Confirm();
+        }
     }
+    UpdateCarousel(DeltaSeconds);
+    UpdateTower(DeltaSeconds);
     UpdateSwingRide(DeltaSeconds);
     UpdateCoaster(DeltaSeconds);
     if (!CaptureDirectory.IsEmpty() && GetWorld()->GetTimeSeconds() >= NextCaptureAt)
@@ -965,6 +1151,37 @@ void AOutdoorParkMode::Tick(float DeltaSeconds)
                     return;
                 }
                 UE_LOG(LogTemp, Display, TEXT("CHILDLIKE CONSTELLATION SMOKE PASSED"));
+            }
+            if (CaptureIndex == 5)
+            {
+                CarouselTime = 0;
+                UpdateCarousel(6);
+                const double Rotation = CarouselDrive->GetRelativeRotation().Yaw;
+                UpdateCarousel(6);
+                if (FMath::Abs(Rotation) < 150 || CarouselTime >= 0 || !CarouselDrive->GetRelativeRotation().IsNearlyZero())
+                {
+                    UE_LOG(LogTemp, Error, TEXT("CHILDLIKE CAROUSEL SMOKE FAILED"));
+                    FPlatformMisc::RequestExitWithStatus(false, 1);
+                    return;
+                }
+                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE CAROUSEL SMOKE PASSED"));
+            }
+            if (CaptureIndex == 9)
+            {
+                TowerTime = 0;
+                UpdateTower(8);
+                FTransform Pose;
+                const FRidePart& Seat = TowerSeats.Last();
+                const bool bRaised = Seat.Mesh->GetInstanceTransform(Seat.Instance, Pose)
+                    && Pose.GetLocation().Z > Seat.Rest.GetLocation().Z + 2500;
+                UpdateTower(6);
+                if (!bRaised || TowerTime >= 0 || !Seat.Mesh->GetInstanceTransform(Seat.Instance, Pose) || !Pose.Equals(Seat.Rest))
+                {
+                    UE_LOG(LogTemp, Error, TEXT("CHILDLIKE TOWER SMOKE FAILED"));
+                    FPlatformMisc::RequestExitWithStatus(false, 1);
+                    return;
+                }
+                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE TOWER SMOKE PASSED"));
             }
             if ((CaptureIndex == 7 || CaptureIndex == 8)
                 && FParse::Param(FCommandLine::Get(), TEXT("ParkCaptureSwing")))

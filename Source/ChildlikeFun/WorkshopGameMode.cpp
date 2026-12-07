@@ -1607,7 +1607,7 @@ void AWorkshopGameMode::Tick(float DeltaSeconds)
     case 9:
         {
             const int32 Connected = Toys->GetChainProgress();
-            if (Connected == 0 && SmokeTime >= SmokeNextPush)
+            if (Connected < 2 && SmokeTime >= SmokeNextPush)
             {
                 const FVector Center = Toys->GetCarLocation();
                 const FVector Forward = Toys->GetCarPose().GetRotation().GetForwardVector();
@@ -2023,7 +2023,7 @@ void AWorkshopGameMode::Tick(float DeltaSeconds)
             }
             Pawn->Camera->SetRelativeRotation(HomeView);
             Pawn->UpdatePlayCard(*Toys, 0.0f);
-            constexpr EAction Destinations[] = {EAction::ResumeJourney, EAction::StartRace, EAction::StartTrials,
+            constexpr EAction Destinations[] = {EAction::ExploreOutdoorPark, EAction::ResumeJourney, EAction::StartRace, EAction::StartTrials,
                 EAction::StartShowcase, EAction::StartChain, EAction::StartBuilder};
             for (int32 Index = 0; Index < UE_ARRAY_COUNT(Destinations); ++Index)
             {
@@ -2031,12 +2031,12 @@ void AWorkshopGameMode::Tick(float DeltaSeconds)
                     - Pawn->Camera->GetComponentLocation()).Rotation());
                 Pawn->UpdatePlayCard(*Toys, 0.0f);
                 if (!Require(Pawn->PlayCardLayout == AWorkshopPawn::EPlayCardLayout::Park && Pawn->bOverCardControl
-                    && Pawn->AimedAction == Destinations[Index], TEXT("all six park entrances have independent targets")))
+                    && Pawn->AimedAction == Destinations[Index], TEXT("the outdoor park and six home activities have independent targets")))
                 {
                     return;
                 }
             }
-            Pawn->Camera->SetWorldRotation((Pawn->CardButtons[3]->GetComponentLocation()
+            Pawn->Camera->SetWorldRotation((Pawn->CardButtons[4]->GetComponentLocation()
                 - Pawn->Camera->GetComponentLocation()).Rotation());
             Pawn->Hands[0].bTracked = Pawn->Hands[0].bPinching = true;
             Pawn->UpdateHandPickup(*Toys);
