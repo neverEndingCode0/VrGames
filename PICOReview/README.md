@@ -11,4 +11,4 @@ shasum -a 256 -c SHA256SUMS
 
 校验通过后可用 PICO CLI 将安装包部署到 PICO OS 6 模拟器。游戏内无需账号。试玩步骤见根目录 README 及 [GitHub Release](https://github.com/neverEndingCode0/VrGames/releases/tag/pico-v1.0.0)。
 
-对应源码提交为 `5c9f7db89e831bef65a149e439497625c8defcf5`。
+对应源码提交为 `5497d2f66d8ade1117e59db042a3ef8b9e95097d`。[本次构建的玩法说明](https://github.com/neverEndingCode0/VrGames/blob/5497d2f66d8ade1117e59db042a3ef8b9e95097d/README.md)
