@@ -542,6 +542,10 @@ void AOutdoorParkMode::SetView(int32 Index)
     }
     ResetConstellation();
     SelectedView = Index;
+    bHeadAimArmed = false;
+    InitialHeadDirection = FVector::ZeroVector;
+    DwellTarget = INDEX_NONE;
+    TargetSeconds = 0;
     FocusedView = FocusedStar = INDEX_NONE;
     bAimingReturn = false;
     if (ViewCamera)
@@ -596,24 +600,40 @@ void AOutdoorParkMode::UpdateAim()
     FRotator Rotation;
     PC->GetPlayerViewPoint(Origin, Rotation);
     FVector Direction = Rotation.Vector();
+    bHeadAimOnly = bEmulator;
     if (bEmulator && bEmulatorHandAim)
     {
         const FVector HandRay = EmulatorHandPoint - Origin;
         if (HandRay.SizeSquared() > 144 && (HandRay.GetSafeNormal() | Direction) > 0.4)
         {
             Direction = HandRay.GetSafeNormal();
+            bHeadAimOnly = false;
         }
     }
     if (!bWasXR || bEmulator)
     {
+        if (bEmulator)
+        {
+            float X, Y;
+            if (PC->GetMousePosition(X, Y))
+            {
+                const FVector2D Position(X, Y);
+                if (LastMouse.IsSet() && !Position.Equals(LastMouse.GetValue(), 0.7))
+                {
+                    MouseMovedAt = GetWorld()->GetTimeSeconds();
+                }
+                LastMouse = Position;
+            }
+        }
         FVector MouseOrigin, MouseDirection;
         const bool bScreenAim = TouchAim.IsSet()
             ? PC->DeprojectScreenPositionToWorld(TouchAim->X, TouchAim->Y, MouseOrigin, MouseDirection)
-            : (!bEmulatorHandAim || !bEmulator) && PC->DeprojectMousePositionToWorld(MouseOrigin, MouseDirection);
+            : (!bEmulator || GetWorld()->GetTimeSeconds() - MouseMovedAt < 2.0) && PC->DeprojectMousePositionToWorld(MouseOrigin, MouseDirection);
         if (bScreenAim)
         {
             Origin = MouseOrigin;
             Direction = MouseDirection;
+            bHeadAimOnly = false;
         }
     }
 #if PLATFORM_ANDROID
@@ -1096,6 +1116,40 @@ void AOutdoorParkMode::Tick(float DeltaSeconds)
         {
             Confirm();
         }
+    }
+    if (bEmulator && bWasXR && bHeadAimOnly)
+    {
+        FVector Eye;
+        FRotator Head;
+        PC->GetPlayerViewPoint(Eye, Head);
+        const FVector Direction = Head.Vector();
+        if (InitialHeadDirection.IsNearlyZero())
+        {
+            InitialHeadDirection = Direction;
+        }
+        bHeadAimArmed |= (InitialHeadDirection | Direction) < 0.998;
+        const int32 Target = bAimingReturn ? 0 : FocusedView != INDEX_NONE ? FocusedView
+            : FocusedStar != INDEX_NONE ? 10 + FocusedStar : bAimSwingBoard ? 20 : INDEX_NONE;
+        if (Target != DwellTarget)
+        {
+            TargetSeconds = 0;
+            DwellTarget = Target;
+        }
+        if (bHeadAimArmed && Target != INDEX_NONE)
+        {
+            TargetSeconds += FMath::Min(DeltaSeconds, 0.1f);
+            if (TargetSeconds >= 1.2f)
+            {
+                Confirm();
+                bHeadAimArmed = false;
+                InitialHeadDirection = FVector::ZeroVector;
+                TargetSeconds = 0;
+            }
+        }
+    }
+    else
+    {
+        TargetSeconds = 0;
     }
     UpdateCarousel(DeltaSeconds);
     UpdateTower(DeltaSeconds);

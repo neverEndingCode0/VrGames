@@ -1313,13 +1313,13 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
     {
         bDwellConsumed = false;
     }
-    const float HoldTime = AimedAction == EPlayAction::BuilderPlace ? 0.63f : AimedAction == EPlayAction::Pickup ? 0.55f :
+    const float HoldTime = AimedAction == EPlayAction::ExploreOutdoorPark ? 1.2f : AimedAction == EPlayAction::BuilderPlace ? 0.63f : AimedAction == EPlayAction::Pickup ? 0.55f :
         AimedAction == EPlayAction::RetryTrial || AimedAction == EPlayAction::LeaveTrials || AimedAction == EPlayAction::LeaveChain
             || AimedAction == EPlayAction::LeaveJourney || AimedAction == EPlayAction::RestartJourney
         ? 0.76f : 0.44f;
     const bool bDeliberateDwell = (bOverCardControl || AimedAction != EPlayAction::Play)
         && AimedAction != EPlayAction::CollectParkStar && AimedAction != EPlayAction::PlayParkChime;
-    const bool bCanDwell = bEmulatorGaze && bAllowEmulatorDwell && !bPointerAim && bCanActivate && bDeliberateDwell && !bDwellConsumed && !bBusy && !bWallFade
+    const bool bCanDwell = bEmulatorGaze && (bAllowEmulatorDwell || AimedAction == EPlayAction::ExploreOutdoorPark) && !bPointerAim && bCanActivate && bDeliberateDwell && !bDwellConsumed && !bBusy && !bWallFade
         && GetWorld()->GetTimeSeconds() >= PlayCardReadyAt;
     if (bCanDwell)
     {

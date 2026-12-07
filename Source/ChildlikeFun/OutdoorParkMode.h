@@ -172,9 +172,16 @@ private:
     bool bWasXR = false;
     bool bEmulator = false;
     TOptional<FVector2D> TouchAim;
+    TOptional<FVector2D> LastMouse;
+    double MouseMovedAt = -10;
     double LastConfirmTime = -1;
     FVector EmulatorHandPoint = FVector::ZeroVector;
     bool bEmulatorHandAim = false;
+    bool bHeadAimOnly = false;
+    bool bHeadAimArmed = false;
+    FVector InitialHeadDirection = FVector::ZeroVector;
+    int32 DwellTarget = INDEX_NONE;
+    float TargetSeconds = 0;
     FString CaptureDirectory;
     int32 CaptureIndex = 0;
     double NextCaptureAt = 0;
