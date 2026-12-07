@@ -49,6 +49,8 @@ private:
     void Pavilion(FVector Center, FVector2D Dimensions, double Eave, EColor Roof);
     void Track(TConstArrayView<FVector> Path, double Spacing, EColor Rail, bool bSupports, double Width = 11);
     void Tree(FVector Ground, double Scale, bool bPink);
+    UPROPERTY()
+    TObjectPtr<UInstancedStaticMeshComponent> TreeCards[2];
     void Sign(FVector Location, const TCHAR* Caption, FRotator Facing = FRotator(0, 180, 0));
     void SetView(int32 Index);
     void UpdateAim();

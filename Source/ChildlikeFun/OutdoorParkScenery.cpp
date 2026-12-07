@@ -1,4 +1,5 @@
 #include "OutdoorParkMode.h"
+#include "SceneryProp.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
 
@@ -98,17 +99,10 @@ void AOutdoorParkMode::BuildParkScenery()
                 Form(EForm::Sphere, P % 3 ? EColor::Flower : EColor::Blossom, Flower, {42,43,35});
             }
             const FVector Bench = C + FVector(-120, -Side * 400, 0);
-            for (double X : {-78.0, 78.0})
-            {
-                Box(EColor::Steel, Bench + FVector(X,0,30), {12,38,60});
-            }
-            for (int32 Slat = 0; Slat < 4; ++Slat)
-            {
-                Box(EColor::Wood, Bench + FVector(0,-22 + 14 * Slat,61), {196,11,7});
-                Box(EColor::Wood, Bench + FVector(0,Side * 30,79 + Slat * 12), {196,7,9});
-            }
-            Beam(EColor::Teal, C + FVector(-400, -Side*300, 0), C + FVector(-400, -Side*300, 280), 18);
-            Form(EForm::Sphere, EColor::IvoryLight, C + FVector(-400,-Side*300,304), {48,48,55});
+            PlaceSceneryProp(ParkRoot, TEXT("/Game/RealScenery/Bench/painted_wooden_bench/StaticMeshes/painted_wooden_bench"),
+                Bench, Side > 0 ? 0 : 180, 1.12f);
+            PlaceSceneryProp(ParkRoot, TEXT("/Game/RealScenery/LampPost/street_lamp_01/StaticMeshes/street_lamp_01"),
+                C + FVector(-400, -Side * 300, 0), Side > 0 ? 90 : -90, 0.91f);
         }
     }
 

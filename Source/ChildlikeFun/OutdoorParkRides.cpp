@@ -1,4 +1,5 @@
 #include "OutdoorParkMode.h"
+#include "SceneryProp.h"
 #include "Algo/BinarySearch.h"
 #include "Camera/CameraActor.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -306,11 +307,9 @@ void AOutdoorParkMode::BuildBumperCars(FVector C)
     {
         const double A = (Index + 0.3) * UE_DOUBLE_TWO_PI / 7;
         const FVector Car = C + XY(A, 545) * FVector(0.82, 1.72, 1) + FVector(0,0,78);
-        const EColor Color = Index % 3 == 0 ? EColor::Coral : Index % 3 == 1 ? EColor::Teal : EColor::Gold;
         const FRotator Rotation(0, FMath::RadiansToDegrees(A) + 65, 0);
-        Form(EForm::Sphere, EColor::Steel, Car - FVector(0,0,16), {177,119,44}, Rotation);
-        Form(EForm::Sphere, Color, Car + FVector(0,0,2), {151,105,62}, Rotation);
-        Box(EColor::Steel, Car - Rotation.Vector() * 30 + FVector(0,0,34), {29,70,68}, Rotation);
+        PlaceSceneryProp(ParkRoot, TEXT("/Game/RealScenery/BumperCar/BumperCar/StaticMeshes/BumperCar"),
+            Car - FVector(0,0,41), Rotation.Yaw, 1.0f);
         Beam(EColor::Steel, Car - Rotation.Vector() * 61, Car - Rotation.Vector() * 61 + FVector(0,0,417), 5);
     }
     for (int32 Index = 0; Index < 20; ++Index)
@@ -327,7 +326,48 @@ void AOutdoorParkMode::BuildCarousel(FVector C)
     Disk(EColor::Wood, C + FVector(0,0,91), 750, 41);
     Disk(EColor::Coral, C + FVector(0,0,370), 183, 558);
     Disk(EColor::Gold, C + FVector(0,0,658), 775, 62);
-    Form(EForm::Cone, EColor::Coral, C + FVector(0,0,815), {1590, 1590, 326});
+    // A sewn canopy sags between the ribs and ends in a scalloped valance.
+    auto* Canopy = NewObject<UProceduralMeshComponent>(this);
+    Canopy->SetupAttachment(ParkRoot);
+    Canopy->SetRelativeLocation(C);
+    Canopy->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    const double Radius[] = {22, 140, 360, 590, 790, 795};
+    const double Height[] = {976, 885, 786, 718, 682, 650};
+    const FColor CanvasColors[] = {FColor(185,61,55), FColor(241,209,151)};
+    for (int32 Stripe = 0; Stripe < 2; ++Stripe)
+    {
+        TArray<FVector> Points, Normals;
+        TArray<FVector2D> UV;
+        TArray<int32> Faces;
+        for (int32 Panel = Stripe; Panel < 24; Panel += 2)
+        {
+            const int32 Base = Points.Num();
+            for (int32 Row = 0; Row < UE_ARRAY_COUNT(Radius); ++Row)
+            {
+                for (int32 Col = 0; Col <= 8; ++Col)
+                {
+                    const double U = Col / 8.0;
+                    const double A = (Panel + U) * UE_DOUBLE_TWO_PI / 24;
+                    const double Sag = FMath::Sin(U * UE_DOUBLE_PI);
+                    const FVector Out = XY(A, 1);
+                    Points.Add(Out * Radius[Row] + FVector(0, 0, Height[Row] - Sag * (Row == 5 ? 21 : Row == 0 ? 0 : 7)));
+                    Normals.Add((Out * (Row >= 4 ? 1.0 : 0.5) + FVector(0, 0, Row == 5 ? 0.0 : 1.0)).GetSafeNormal());
+                    UV.Emplace(U, Radius[Row] / 140);
+                    if (Row && Col)
+                    {
+                        const int32 I = Base + Row * 9 + Col;
+                        Faces.Append({I-10,I-9,I,I-10,I,I-1});
+                    }
+                }
+            }
+        }
+        Canopy->CreateMeshSection_LinearColor(Stripe, Points, Faces, Normals, UV, {}, {}, false);
+        auto* Canvas = UMaterialInstanceDynamic::Create(Surface, Canopy);
+        Canvas->SetVectorParameterValue(TEXT("Tint"), FLinearColor(CanvasColors[Stripe]));
+        Canvas->SetScalarParameterValue(TEXT("Roughness"), 0.88f);
+        Canopy->SetMaterial(Stripe, Canvas);
+    }
+    Canopy->RegisterComponent();
     Form(EForm::Sphere, EColor::Gold, C + FVector(0,0,1002), {104, 104, 104});
     Hoop(EColor::Cream, C + FVector(0,0,638), FVector::ForwardVector, FVector::RightVector, 779, 32);
     CarouselDrive = NewObject<USceneComponent>(this);
@@ -341,34 +381,9 @@ void AOutdoorParkMode::BuildCarousel(FVector C)
         const FRotator Along(0, FMath::RadiansToDegrees(A) + 90, 0);
         bRecordingCarousel = true;
         Beam(EColor::Gold, Foot + FVector(0,0,117), Foot + FVector(0,0,628), 13);
-        Form(EForm::Sphere, EColor::Cream, Foot + FVector(0,0,223), {185, 66, 88}, Along);
-        const FVector Forward = Along.Vector();
-        const FVector Right = Along.RotateVector(FVector::RightVector);
-        const auto HorsePoint = [&](double X, double Y, double Z)
-        {
-            return Foot + Forward * X + Right * Y + FVector(0, 0, Z);
-        };
+        PlaceSceneryProp(CarouselDrive, TEXT("/Game/RealScenery/CarouselHorse/CarouselHorse/StaticMeshes/CarouselHorse"),
+            Foot - C + FVector(0,0,132), Along.Yaw - 90, 1.0f);
         const EColor Tack = Index % 2 ? EColor::Teal : EColor::Coral;
-        Form(EForm::Sphere, EColor::Cream, HorsePoint(60, 0, 261), {58, 45, 100}, Along);
-        Form(EForm::Sphere, EColor::Wood, HorsePoint(52, 0, 282), {30, 41, 70}, Along);
-        Form(EForm::Sphere, EColor::Cream, HorsePoint(85, 0, 303), {78, 43, 46}, Along);
-        Form(EForm::Sphere, Tack, HorsePoint(108, 0, 300), {10, 41, 39}, Along);
-        Form(EForm::Sphere, Tack, HorsePoint(-7, 0, 259), {85, 69, 32}, Along);
-        Beam(EColor::Wood, HorsePoint(-77, 0, 233), HorsePoint(-110, 0, 194), 19);
-        Beam(EColor::Wood, HorsePoint(-110, 0, 194), HorsePoint(-125, 0, 183), 12);
-        for (double Side : {-1.0, 1.0})
-        {
-            Form(EForm::Cone, EColor::Cream, HorsePoint(65, Side * 12, 333), {16, 13, 30}, Along);
-            Form(EForm::Sphere, EColor::DarkLeaf, HorsePoint(84, Side * 21, 308), {7, 4, 7}, Along);
-            for (double Leg : {-1.0, 1.0})
-            {
-                const FVector Knee = HorsePoint(Leg * 65 + Side * 14, Side * 17, 178);
-                const FVector Hoof = HorsePoint(Leg * 80 - Side * 9, Side * 17, 141);
-                Beam(EColor::Cream, HorsePoint(Leg * 55, Side * 17, 212), Knee, 17);
-                Beam(EColor::Cream, Knee, Hoof, 13);
-                Box(EColor::Wood, Hoof, {22, 15, 12}, Along);
-            }
-        }
         bRecordingCarousel = false;
         const FVector Fascia = C + XY(A, 776) + FVector(0, 0, 649);
         const FRotator Face(0, FMath::RadiansToDegrees(A), 0);

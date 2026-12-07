@@ -3,7 +3,7 @@ from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[1]
 BAKES = PROJECT / "Saved/SceneFinishTiles"
-FINISHES = ("Linen", "Turf", "BrushedSteel")
+FINISHES = ("Linen", "Turf", "BrushedSteel", "Enamel")
 
 
 def bake():
@@ -35,6 +35,7 @@ def bake():
     for name, height, value, rough in (
         ("Linen", linen * 0.95, 0.76 + 0.13 * linen + 0.07 * grain, 0.88 + 0.08 * grain),
         ("Turf", turf * 2 + grain * 0.32, 0.35 + 0.63 * turf + 0.10 * grain, 0.82 + 0.15 * grain),
+        ("Enamel", grain * 0.15, 0.94 + 0.05 * grain, 0.39 + 0.10 * grain),
         ("BrushedSteel", brush * 0.34, 0.78 + 0.19 * brush, 0.32 + 0.30 * brush),
     ):
         dx = (np.roll(height, 1, axis=1) - np.roll(height, -1, axis=1)) / 2
@@ -52,6 +53,8 @@ def import_finishes(ue):
     graph = ue.MaterialEditingLibrary
     assets = ue.EditorAssetLibrary
     for name in FINISHES:
+        if "-OnlyEnamel" in ue.SystemLibrary.get_command_line() and name != "Enamel":
+            continue
         material = assets.load_asset(f"{directory}/Park{name}") if assets.does_asset_exist(f"{directory}/Park{name}") else None
         if not material:
             material = tools.create_asset(f"Park{name}", directory, ue.Material, ue.MaterialFactoryNew())
@@ -108,6 +111,12 @@ def import_finishes(ue):
                 wire(tint, "", color, "A")
                 wire(sampler, "R", color, "B")
                 graph.connect_material_property(color, "", ue.MaterialProperty.MP_BASE_COLOR)
+                if name == "Enamel":
+                    # Retain diffuse paint color under the mobile LDR renderer's unlit shadows.
+                    fill = node(ue.MaterialExpressionMultiply, 180, -280)
+                    fill.set_editor_property("const_b", 0.30)
+                    wire(color, "", fill, "A")
+                    graph.connect_material_property(fill, "", ue.MaterialProperty.MP_EMISSIVE_COLOR)
                 graph.connect_material_property(sampler, "G", ue.MaterialProperty.MP_ROUGHNESS)
         metal = node(ue.MaterialExpressionConstant, 0, 360)
         metal.set_editor_property("r", 0.82 if name == "BrushedSteel" else 0)

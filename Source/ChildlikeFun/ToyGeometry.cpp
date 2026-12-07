@@ -1,4 +1,5 @@
 #include "ToyScene.h"
+#include "SceneryProp.h"
 
 #include "Components/BoxComponent.h"
 #include "Components/DirectionalLightComponent.h"
@@ -29,60 +30,6 @@ T* CreatePart(AActor* Owner, USceneComponent* Parent, const FVector& Location, c
     return Part;
 }
 
-// A rounded box is sampled on each face so the seat edges catch the window light.
-void UpholsteredPad(USceneComponent* Parent, FVector Center, FVector Size, UMaterialInterface* Material,
-    FRotator Rotation = FRotator::ZeroRotator)
-{
-    const FVector Half = Size * 0.5;
-    const double Radius = FMath::Min(5.0, Half.GetMin() * 0.75);
-    const FVector Inner = Half - FVector(Radius);
-    TArray<FVector> Vertices, Normals;
-    TArray<FVector2D> UVs;
-    TArray<int32> Indices;
-    for (int32 Axis = 0; Axis < 3; ++Axis)
-    {
-        const int32 U = (Axis + 1) % 3;
-        const int32 V = (Axis + 2) % 3;
-        for (double Side : {-1.0, 1.0})
-        {
-            const int32 First = Vertices.Num();
-            const double Us[] = {-Half[U], -Inner[U], Inner[U], Half[U]};
-            const double Vs[] = {-Half[V], -Inner[V], Inner[V], Half[V]};
-            for (int32 J = 0; J < 4; ++J)
-            {
-                for (int32 I = 0; I < 4; ++I)
-                {
-                    FVector P;
-                    P[Axis] = Side * Half[Axis];
-                    P[U] = Us[I];
-                    P[V] = Vs[J];
-                    const FVector Core = P.BoundToBox(-Inner, Inner);
-                    const FVector N = (P - Core).GetSafeNormal();
-                    Vertices.Add(Core + N * Radius);
-                    Normals.Add(N);
-                    UVs.Emplace(Us[I] / 80.0, Vs[J] / 80.0);
-                    if (I && J)
-                    {
-                        const int32 D = First + 4 * J + I;
-                        if (Side > 0)
-                        {
-                            Indices.Append({D-5, D, D-4, D-5, D-1, D});
-                        }
-                        else
-                        {
-                            Indices.Append({D-5, D-4, D, D-5, D, D-1});
-                        }
-                    }
-                }
-            }
-        }
-    }
-    auto* Pad = CreatePart<UProceduralMeshComponent>(Parent->GetOwner(), Parent, Center, Rotation);
-    Pad->CreateMeshSection_LinearColor(0, Vertices, Indices, Normals, UVs, {}, {}, false);
-    Pad->SetMaterial(0, Material);
-    Pad->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    Pad->RegisterComponent();
-}
 
 }
 
@@ -274,7 +221,6 @@ void UChildlikeToyScene::BuildWorkshopBackdrop()
     Plate({401, 0, 138}, {12, 460, 276}, Walls);
     Plate({-237, 0, 138}, {12, 460, 276}, Walls);
     Plate({82, 0, 278}, {650, 460, 6}, Walls)->SetCastShadow(false);
-    UMaterialInterface* Window = Surface(FColor(209, 219, 203), 0.94f);
     for (double Side : {-1.0, 1.0})
     {
         Plate({82, Side * 224, 138}, {638, 12, 276}, Walls)->SetCastShadow(false);
@@ -282,7 +228,39 @@ void UChildlikeToyScene::BuildWorkshopBackdrop()
         Plate({270, Side * 145, 134}, {21, 150, 268}, Walls);
         Plate({269, Side * 76, 82}, {25, 15, 164}, Birch);
         Plate({147, Side * 217, 169}, {128, 6, 113}, Birch);
+        auto* Window = LoadObject<UMaterialInterface>(nullptr, Side < 0
+            ? TEXT("/Game/RealScenery/CourtyardViews/M_Courtyard") : TEXT("/Game/RealScenery/CourtyardViews/M_Pergola"));
         Plate({147, Side * 213.7, 169}, {118, 1.6, 103}, Window);
+        // Gathered linen hangs ahead of the window reveal, leaving the centre clear.
+        for (double Edge : {-1.0, 1.0})
+        {
+            TArray<FVector> Points, Normals;
+            TArray<FVector2D> UV;
+            TArray<int32> Faces;
+            for (int32 Row = 0; Row <= 5; ++Row)
+            {
+                const double V = Row / 5.0;
+                for (int32 Col = 0; Col <= 32; ++Col)
+                {
+                    const double U = Col / 32.0;
+                    const double Wave = U * UE_DOUBLE_TWO_PI * 4;
+                    Points.Emplace(147 + Edge * (70 - U * (22 + 8 * V)), Side * (207 + (2.4 + V) * FMath::Cos(Wave)),
+                        230 - V * (145 + 1.6 * FMath::Cos(Wave)));
+                    Normals.Emplace(Edge * 0.7 * FMath::Sin(Wave), -Side, 0);
+                    UV.Emplace(U * 0.35, V * 2);
+                    if (Col && Row)
+                    {
+                        int32 I = Row * 33 + Col;
+                        Faces.Append({I-34,I-1,I,I-34,I,I-33,I-34,I,I-1,I-34,I-33,I});
+                    }
+                }
+            }
+            auto* Curtain = CreatePart<UProceduralMeshComponent>(GetOwner(), WorkshopBackdrop, FVector::ZeroVector);
+            Curtain->CreateMeshSection_LinearColor(0, Points, Faces, Normals, UV, {}, {}, false);
+            Curtain->SetMaterial(0, Cushion);
+            Curtain->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            Curtain->RegisterComponent();
+        }
         Plate({147, Side * 212, 169}, {3.4, 2.4, 104}, Birch);
         Plate({147, Side * 212, 163}, {118, 2.4, 3.4}, Birch);
         Plate({147, Side * 211, 112}, {136, 12, 5.0}, Birch);
@@ -362,14 +340,12 @@ void UChildlikeToyScene::BuildWorkshopBackdrop()
         Shape(Foliage, WorkshopBackdrop, {245, 168, Z + 19}, {17, 18, 18}, Jade);
     }
     // Reading nook along the living-room window. Keep the central play area clear.
-    Plate({147, -158, 13}, {146, 66, 19}, Birch);
-    UpholsteredPad(WorkshopBackdrop, {147, -184, 51}, {148, 15, 74}, Jade);
-    for (double End : {-1.0, 1.0})
-    {
-        UpholsteredPad(WorkshopBackdrop, {147 + 70 * End, -155, 36}, {13, 70, 48}, Jade);
-        UpholsteredPad(WorkshopBackdrop, {147 + 33 * End, -151, 31}, {63, 48, 17}, Jade);
-        UpholsteredPad(WorkshopBackdrop, {147 + 42 * End, -171, 59}, {31, 12, 31}, Cushion, FRotator(0, 0, -9));
-    }
+    PlaceSceneryProp(WorkshopBackdrop, TEXT("/Game/RealScenery/Sofa/sofa_03/StaticMeshes/sofa_03"), {147,-163,1}, 180, 0.69f);
+    PlaceSceneryProp(WorkshopBackdrop, TEXT("/Game/RealScenery/Pendant/modern_ceiling_lamp_01/StaticMeshes/modern_ceiling_lamp_01"), {161,-101,195}, 0, 0.66f);
+    // The leaves and pot share the origin from the original plant scan.
+    PlaceSceneryProp(WorkshopBackdrop, TEXT("/Game/RealScenery/Houseplant/potted_plant_02/StaticMeshes/potted_plant_02_pot"), {230,192,0}, 35, 0.9f);
+    PlaceSceneryProp(WorkshopBackdrop, TEXT("/Game/RealScenery/Houseplant/potted_plant_02/StaticMeshes/potted_plant_02_leaves"), {230,192,0}, 35, 0.9f);
+    Cylinder(WorkshopBackdrop, {230,192,28}, 18.4f, 2.4f, Birch);
     Plate({122, -118, 0.7}, {162, 85, 1.2}, Rug);
     for (double End : {-1.0, 1.0})
     {

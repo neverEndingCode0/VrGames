@@ -41,6 +41,8 @@
 
 ![Unreal 游戏画面中的旋转木马](Design/Gameplay/carousel.jpg)
 
+![碰碰车车场和黄色双座车体](Design/Gameplay/bumper-cars.jpg)
+
 桌面调试时按 1 至 9 直达设施，0 回到广场。设备平面、座椅、承托结构和园区布局的设计参考见[园区设计图册](Design/RealPark/README.md)。
 
 ## 构建与验证
@@ -73,6 +75,10 @@ Shipping APK 输出到 `Saved/PICO/Review/Android_ASTC/`。本次双场景安装
 
 ## 素材与参考
 
-客厅坐垫、靠枕和地毯使用编织纹理，草坪使用按世界坐标铺开的草纹，裸露钢件使用定向拉丝。三种材质各采样一张颜色与粗糙度合图和一张法线图。材质已随工程提交。重建时先用安装了 NumPy 和 Pillow 的 Python 运行 `Scripts/create_scene_finishes.py`，再通过 Unreal 的 PythonScript 命令加载同一脚本。
+客厅窗帘和地毯使用编织纹理，草坪使用按世界坐标铺开的草纹，裸露钢件使用定向拉丝。园内设施使用带细微漆面颗粒的搪漆，顶棚下保留底色。四种材质各采样一张颜色与粗糙度合图和一张法线图。材质已随工程提交。重建时先用安装了 NumPy 和 Pillow 的 Python 运行 `Scripts/create_scene_finishes.py`，再通过 Unreal 的 PythonScript 命令加载同一脚本。
 
 木纹、地板和墙面使用 CC0 纹理。中文字体图集由 UE 附带的 Droid Sans Fallback 生成。室外设计图为 AI 生成的建模参考。[木桌](https://polyhaven.com/a/wood_table_001) · [木地板](https://polyhaven.com/a/wood_floor) · [墙面](https://ambientcg.com/view?id=Plaster001) · [多米诺搭建参考](https://www.hevesh5.com/tutorials)
+
+家庭阅读角使用带原始 UV 和纹理的沙发、垂吊灯具与盆栽，窗景截取自住宅庭院的同一张实拍全景。园区入口步道使用带木纹和漆面磨损的长椅及金属街灯。两处的道具按真实尺度摆放，保留玩具桌的操作空间。[沙发](https://polyhaven.com/a/sofa_03) · [吊灯](https://polyhaven.com/a/modern_ceiling_lamp_01) · [盆栽](https://polyhaven.com/a/potted_plant_02) · [庭院实景](https://polyhaven.com/a/residential_garden) · [木椅](https://polyhaven.com/a/painted_wooden_bench) · [街灯](https://polyhaven.com/a/street_lamp_01) · [CC0 授权](https://polyhaven.com/license)
+
+旋转木马的马身和碰碰车车体通过 Tripo Studio 生成。马身、鞍具与缰绳共用一个网格，十二匹木马随平台旋转；碰碰车保留独立的防撞圈轮廓、方向盘和座椅。园区树木使用实物树模型从两个方向烘焙的带透明遮罩图像，同一方向的实例在整张地图上合批绘制。[树木原模型](https://polyhaven.com/a/tree_small_02) · [旋转木马实景参考](https://disneyland.disney.go.com/attractions/disneyland/king-arthur-carrousel/)

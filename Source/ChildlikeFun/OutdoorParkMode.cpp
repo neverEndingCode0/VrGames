@@ -77,7 +77,7 @@ void AOutdoorParkMode::BeginPlay()
     __system_property_get("ro.kernel.qemu", EmulatorProperty);
     bEmulator = FCStringAnsi::Strcmp(EmulatorProperty, "1") == 0;
 #endif
-    Surface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/ToySurface.ToySurface"));
+    Surface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/ParkEnamel.ParkEnamel"));
     LightSurface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/InterfaceSurface.InterfaceSurface"));
     OakSurface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/WorkshopOak.WorkshopOak"));
     PavingSurface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/RealParkPavers.RealParkPavers"));
@@ -296,20 +296,25 @@ void AOutdoorParkMode::Track(TConstArrayView<FVector> Path, double Spacing, ECol
 
 void AOutdoorParkMode::Tree(FVector Ground, double Scale, bool bPink)
 {
-    Form(EForm::Cylinder, EColor::Wood, Ground + FVector(0, 0, 150 * Scale), FVector(29, 29, 300) * Scale);
-    const double Seed = FMath::Fmod(Ground.X * 0.035 + Ground.Y * 0.028, UE_DOUBLE_TWO_PI);
-    for (int32 Cluster = 0; Cluster < 12; ++Cluster)
+    // Orthogonal views of the same scanned tree share two draw batches for the whole park.
+    const double Height = (bPink ? 441 : 478) * Scale;
+    const double Angle = FMath::Fmod(Ground.X * .19 + Ground.Y * .07, 360.0);
+    for (int32 View = 0; View < 2; ++View)
     {
-        const double Angle = Seed + Cluster * 2.39996;
-        const double Radius = 26 + Cluster * 8.9;
-        const FVector Branch = FVector(Radius * FMath::Cos(Angle), Radius * FMath::Sin(Angle), 376 - Cluster * 8.6) * Scale;
-        const EColor Color = bPink && Cluster % 4 != 0 ? EColor::Blossom : Cluster % 3 ? EColor::Leaf : EColor::Moss;
-        Form(EForm::Sphere, Color, Ground + Branch, (FVector(155, 152, 146) + FVector(19, 11, 9) * FMath::Sin(Angle)) * Scale,
-            FRotator(0, FMath::RadiansToDegrees(Angle), 8.0));
-        if (Cluster % 4 == 0)
+        if (!TreeCards[View])
         {
-            Beam(EColor::Wood, Ground + FVector(0,0,190) * Scale, Ground + Branch, 11 * Scale);
+            auto* Cards = NewObject<UInstancedStaticMeshComponent>(this);
+            Cards->SetupAttachment(ParkRoot);
+            Cards->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane")));
+            Cards->SetMaterial(0, LoadObject<UMaterialInterface>(nullptr, View == 0
+                ? TEXT("/Game/RealScenery/Foliage/M_Tree0") : TEXT("/Game/RealScenery/Foliage/M_Tree1")));
+            Cards->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            Cards->SetCastShadow(false);
+            Cards->RegisterComponent();
+            TreeCards[View] = Cards;
         }
+        TreeCards[View]->AddInstance(FTransform(FRotator(0, Angle + View * 90, 90),
+            Ground + FVector(0,0,Height * .49), FVector(Height / 100)));
     }
 }
 
