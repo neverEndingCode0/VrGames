@@ -14,6 +14,7 @@
 #include "TimerManager.h"
 #include "ToyScene.h"
 #include "WorkshopProgress.h"
+#include "UObject/ConstructorHelpers.h"
 
 #if PLATFORM_ANDROID
 #include "EyeTrackerFunctionLibrary.h"
@@ -56,9 +57,9 @@ UMaterialInstanceDynamic* Tint(UStaticMeshComponent& Plate, FColor Color)
     return Material;
 }
 
-FVector CardHalfExtent(const FQuat& Rotation, bool bTab, bool bPark)
+FVector CardHalfExtent(const FQuat& Rotation, bool bTab, bool bPark, bool bRaceTab)
 {
-    return Rotation.GetRightVector().GetAbs() * (bTab ? 13.5 : 31.0)
+    return Rotation.GetRightVector().GetAbs() * (bTab ? bRaceTab ? 26.0 : 13.5 : 31.0)
         + Rotation.GetUpVector().GetAbs() * (bTab ? 3.5 : bPark ? 27.0 : 16.5) + FVector(1.5);
 }
 }
@@ -111,7 +112,12 @@ void AWorkshopPawn::CreatePlayCard(UStaticMesh* Mesh, UMaterialInterface* Materi
         return Text;
     };
 
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Rounded(TEXT("/Game/RealScenery/ParkFittings/RoundedFitting/StaticMeshes/RoundedFitting"));
     CardBackground = MakePlate(TEXT("CardBackground"));
+    if (Rounded.Succeeded())
+    {
+        CardBackground->SetStaticMesh(Rounded.Object);
+    }
     CardAccent = MakePlate(TEXT("CardAccent"));
     CardAccent->SetRelativeLocation(FVector(-0.36, 0, 14.45));
     CardTitle = MakeText(TEXT("CardTitle"), 3.45f, Copper);
@@ -121,6 +127,10 @@ void AWorkshopPawn::CreatePlayCard(UStaticMesh* Mesh, UMaterialInterface* Materi
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(CardButtons); ++Index)
     {
         CardButtons[Index] = MakePlate(FName(*FString::Printf(TEXT("CardButton%d"), Index)));
+        if (Rounded.Succeeded())
+        {
+            CardButtons[Index]->SetStaticMesh(Rounded.Object);
+        }
         CardButtonText[Index] = MakeText(FName(*FString::Printf(TEXT("CardButtonText%d"), Index)), 2.62f, Cream);
     }
     PlayCard->SetHiddenInGame(true, true);
@@ -945,7 +955,8 @@ AWorkshopPawn::EPlayCardLayout AWorkshopPawn::GetPlayCardLayout(const UChildlike
     const EShowcaseStage Stage = Toys.GetShowcaseStage();
     const bool bShowcasePlaying = bShowcase && (Stage == EShowcaseStage::Rolling
         || Stage == EShowcaseStage::Tumbling || Stage == EShowcaseStage::AcrossDoor);
-    const bool bWatching = bShowcasePlaying || ChainStage == EChainStage::Tumbling
+    const bool bRacePlaying = Toys.IsRaceOpen() && !Toys.IsRaceFinished() && Toys.GetRaceSeconds() > 0;
+    const bool bWatching = bRacePlaying || bShowcasePlaying || ChainStage == EChainStage::Tumbling
         || (BuilderPanel == EBuilderPanel::Testing && BuildRunStartedAt >= 0.0);
     if (bWatching)
     {
@@ -1063,6 +1074,8 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
     {
         const bool bLayoutChanged = Layout != PlayCardLayout;
         const bool bTab = Layout == EPlayCardLayout::PlaybackTab;
+        const bool bRaceTab = bTab && Toys.IsRaceOpen() && bUsingXR
+            && (bEmulatorGaze || Hands[0].bTracked || Hands[1].bTracked);
         const bool bAtEdge = bTab || Layout == EPlayCardLayout::PlaybackPanel;
         if (bLayoutChanged && bTab)
         {
@@ -1089,12 +1102,12 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
         const FQuat PanelRotation = PlayCard->GetComponentQuat();
         const double PreviousScale = PlayCard->GetComponentScale().X;
         const FVector Offset = View.InverseTransformPositionNoScale(CardLocation);
-        const FVector ViewExtent = CardHalfExtent(View.GetRotation().Inverse() * PanelRotation, bTab, bPark) * PreviousScale;
+        const FVector ViewExtent = CardHalfExtent(View.GetRotation().Inverse() * PanelRotation, bTab, bPark,bRaceTab) * PreviousScale;
         const double FarDepth = Offset.X + ViewExtent.X;
         const bool bOutOfView = FarDepth <= 0.0 || FMath::Abs(Offset.Y) > FarDepth * 0.94 + ViewExtent.Y
             || FMath::Abs(Offset.Z) > FarDepth * 0.70 + ViewExtent.Z;
         const double DistanceToPanel = (Eye - CardLocation) | PanelRotation.GetForwardVector();
-        const FVector PreviousExtent = CardHalfExtent(PanelRotation, bTab, bPark) * PreviousScale;
+        const FVector PreviousExtent = CardHalfExtent(PanelRotation, bTab, bPark,bRaceTab) * PreviousScale;
         const bool bBlocked = RoomViewBounds.IsValid
             && (!RoomViewBounds.IsInsideOrOn(CardLocation - PreviousExtent) || !RoomViewBounds.IsInsideOrOn(CardLocation + PreviousExtent));
         if (!bPlayCardVisible || bLayoutChanged || bTrackPlaybackView || bBlocked || bOutOfView
@@ -1102,7 +1115,7 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
         {
             const FVector Anchor = bTrackPlaybackView ? FollowAnchor : Eye;
             const FVector CardOffset = bPark ? FVector(88.0, 0, 4.0)
-                : bAtEdge ? FVector(74.0, 32.0, bTab ? 23.0 : 16.0)
+                : bAtEdge ? FVector(74.0,32.0,bTab && Toys.IsRaceOpen() ? -16.0 : bTab ? 23.0 : 16.0)
                 : FVector(bFollowViewPitch ? 70.0 : 74.0, 0,
                 bFollowViewPitch ? 13.0 : bKeepCardAboveTable ? 6.5 : 17.0);
             const FVector Delta = CardView.RotateVector(CardOffset);
@@ -1111,7 +1124,7 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
             double Scale = 1.0;
             if (RoomViewBounds.IsValid)
             {
-                const FVector Extent = CardHalfExtent(Rotation, bTab, bPark) * LayoutScale;
+                const FVector Extent = CardHalfExtent(Rotation, bTab, bPark,bRaceTab) * LayoutScale;
                 for (int32 Axis = 0; Axis < 3; ++Axis)
                 {
                     if (const double Far = Delta[Axis] + Extent[Axis]; Far > 0.0)
@@ -1137,6 +1150,14 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
             if (ArmedRoom != INDEX_NONE)
             {
                 Card.Add(TEXT("放行"), EPlayAction::ShowcaseRelease, true, ArmedRoom);
+            }
+            if (bRaceTab)
+            {
+                Card.Add(TEXT("左转"), EPlayAction::RaceSteer, true, -1);
+                const bool bAccelerating = !FMath::IsNearlyZero(RaceRemoteThrottle) && !bRaceBraking;
+                Card.Add(bAccelerating ? TEXT("刹车") : TEXT("油门"),
+                    bAccelerating ? EPlayAction::RaceBrake : EPlayAction::RaceGo);
+                Card.Add(TEXT("右转"), EPlayAction::RaceSteer, true, 1);
             }
             Card.Add(TEXT("菜单"), EPlayAction::TogglePlaybackMenu);
         }
@@ -1170,7 +1191,7 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
             || Trials.Phase == EPhase::Cleared || Trials.Phase == EPhase::Results
             || ChainStage == EChainStage::Rung || (bShowcase && Toys.GetShowcaseStage() == EShowcaseStage::Rung) ? Mint : Copper);
         const int32 Count = Card.Choices.Num();
-        const bool bTwoRows = Count > 3;
+        const bool bTwoRows = Count > 3 && !bTab;
         const int32 TopCount = bTwoRows ? (Count + 1) / 2 : Count;
         const double Width = TopCount == 4 ? 60.2 : FMath::Max(47.0, TopCount * 16.4 + 3.1);
         CardBackground->SetRelativeLocation(FVector(-1.10, 0, bPark ? -1.8 : bTwoRows ? 1.3 : 5.0));

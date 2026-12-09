@@ -1,4 +1,5 @@
 #include "WorkshopGameMode.h"
+#include "TransparentGripHand.h"
 
 #include "HeadMountedDisplayFunctionLibrary.h"
 
@@ -94,80 +95,94 @@ void AWorkshopPawn::CreatePicoHands()
 #endif
 }
 
-void AWorkshopPawn::BuildControllerHands()
+FVector TransparentGripPinchOffset(int32 Index)
+{
+    return FVector(10.6, Index == 0 ? 2.4 : -2.4, -0.9);
+}
+
+UProceduralMeshComponent* BuildTransparentGripHand(USceneComponent* Parent, int32 Index)
 {
 #if PLATFORM_ANDROID || WITH_EDITOR
     UMaterialInterface* Surface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/HandSurface.HandSurface"));
+    const double Inner = Index == 0 ? 1.0 : -1.0;
+    FGripMesh PalmAndFingers, OpenPinch, ClosedPinch;
+    const FHandSection Palm[] = {
+        {{-2.4, 0, 0}, 0.06, 0.06}, {{-1.75, 0, 0}, 1.8, 0.93}, {{0, 0, 0}, 2.25, 1.18},
+        {{2.8, 0, 0}, 3.18, 1.35}, {{5.6, 0, 0}, 3.39, 1.28}, {{7.1, 0, 0}, 2.8, 0.93},
+        {{7.9, 0, -0.03}, 1.35, 0.52}, {{8.2, 0, -0.03}, 0.06, 0.06}
+    };
+    const FHandSection Thumb[] = {
+        {{2.2, Inner * 2.1, -0.2}, 0.65, 0.64}, {{3.65, Inner * 3.93, -0.37}, 1.0, 0.83},
+        {{5.65, Inner * 4.64, -0.69}, 0.88, 0.76}, {{7.0, Inner * 4.28, -1.12}, 0.73, 0.63},
+        {{7.75, Inner * 3.87, -1.59}, 0.52, 0.45}, {{8.04, Inner * 3.66, -1.75}, 0.06, 0.06}
+    };
+    const FVector Pinch = TransparentGripPinchOffset(Index);
+    const FHandSection PinchingThumb[] = {
+        Thumb[0], Thumb[1], {{5.65, Inner * 4.50, -0.62}, 0.88, 0.76},
+        {{7.3, Inner * 3.7, -0.87}, 0.73, 0.63},
+        {Pinch + FVector(-1.22, Inner * 0.44, -0.45), 0.52, 0.45},
+        {Pinch + FVector(-0.66, 0, -0.44), 0.06, 0.06}
+    };
+    PalmAndFingers.AddPart(Palm);
+    OpenPinch.AddPart(Thumb);
+    ClosedPinch.AddPart(PinchingThumb);
+    const double Spacing[] = {2.38, 0.73, -0.93, -2.44};
+    const double Lengths[] = {6.1, 7.45, 6.8, 5.4};
+    const double Radii[] = {0.79, 0.81, 0.72, 0.57};
+    for (int32 Finger = 0; Finger < UE_ARRAY_COUNT(Spacing); ++Finger)
+    {
+        const double Y = Spacing[Finger] * Inner;
+        const double Length = Lengths[Finger];
+        const double Radius = Radii[Finger];
+        const FHandSection FingerSections[] = {
+            {{6.15, Y * 0.94, -0.1}, Radius * 0.92, Radius * 0.85},
+            {{7.37, Y, 0.0}, Radius, Radius * 0.90},
+            {{6.8 + Length * 0.43, Y * 1.14, -0.3}, Radius * 0.92, Radius * 0.79},
+            {{6.8 + Length * 0.76, Y * 1.18, -1.23}, Radius * 0.80, Radius * 0.72},
+            {{6.8 + Length * 0.93, Y * 1.16, -2.30}, Radius * 0.67, Radius * 0.61},
+            {{6.8 + Length, Y * 1.15, -2.58}, 0.06, 0.06}
+        };
+        if (Finger != 0)
+        {
+            PalmAndFingers.AddPart(FingerSections);
+            continue;
+        }
+        const FHandSection PinchingIndex[] = {
+            FingerSections[0], FingerSections[1], {{9.65, Y, 0.35}, 0.72, 0.64},
+            {{11.12, Y, 0.85}, 0.63, 0.57},
+            {Pinch + FVector(1.13, 0, 1.08), 0.49, 0.42},
+            {Pinch + FVector(0.68, 0, 0.64), 0.06, 0.06}
+        };
+        OpenPinch.AddPart(FingerSections);
+        ClosedPinch.AddPart(PinchingIndex);
+    }
+
+    UProceduralMeshComponent* Hand = NewObject<UProceduralMeshComponent>(Parent->GetOwner());
+    Hand->SetupAttachment(Parent);
+    Hand->SetCastShadow(false);
+    Hand->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Hand->SetHiddenInGame(true);
+    const FGripMesh* Meshes[] = {&PalmAndFingers, &OpenPinch, &ClosedPinch};
+    for (int32 Section = 0; Section < UE_ARRAY_COUNT(Meshes); ++Section)
+    {
+        const FGripMesh& Mesh = *Meshes[Section];
+        Hand->CreateMeshSection_LinearColor(Section, Mesh.Vertices, Mesh.Triangles, Mesh.Normals, Mesh.UVs, {}, {}, false);
+        Hand->SetMaterial(Section, Surface);
+    }
+    Hand->SetMeshSectionVisible(2, false);
+    Hand->RegisterComponent();
+    return Hand;
+#else
+    return nullptr;
+#endif
+}
+
+void AWorkshopPawn::BuildControllerHands()
+{
+#if PLATFORM_ANDROID || WITH_EDITOR
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(ControllerHands); ++Index)
     {
-        const double Inner = Index == 0 ? 1.0 : -1.0;
-        FGripMesh PalmAndFingers, OpenPinch, ClosedPinch;
-        const FHandSection Palm[] = {
-            {{-2.4, 0, 0}, 0.06, 0.06}, {{-1.75, 0, 0}, 1.8, 0.93}, {{0, 0, 0}, 2.25, 1.18},
-            {{2.8, 0, 0}, 3.18, 1.35}, {{5.6, 0, 0}, 3.39, 1.28}, {{7.1, 0, 0}, 2.8, 0.93},
-            {{7.9, 0, -0.03}, 1.35, 0.52}, {{8.2, 0, -0.03}, 0.06, 0.06}
-        };
-        const FHandSection Thumb[] = {
-            {{2.2, Inner * 2.1, -0.2}, 0.65, 0.64}, {{3.65, Inner * 3.93, -0.37}, 1.0, 0.83},
-            {{5.65, Inner * 4.64, -0.69}, 0.88, 0.76}, {{7.0, Inner * 4.28, -1.12}, 0.73, 0.63},
-            {{7.75, Inner * 3.87, -1.59}, 0.52, 0.45}, {{8.04, Inner * 3.66, -1.75}, 0.06, 0.06}
-        };
-        const FVector Pinch = PinchOffset(Index);
-        const FHandSection PinchingThumb[] = {
-            Thumb[0], Thumb[1], {{5.65, Inner * 4.50, -0.62}, 0.88, 0.76},
-            {{7.3, Inner * 3.7, -0.87}, 0.73, 0.63},
-            {Pinch + FVector(-1.22, Inner * 0.44, -0.45), 0.52, 0.45},
-            {Pinch + FVector(-0.66, 0, -0.44), 0.06, 0.06}
-        };
-        PalmAndFingers.AddPart(Palm);
-        OpenPinch.AddPart(Thumb);
-        ClosedPinch.AddPart(PinchingThumb);
-        const double Spacing[] = {2.38, 0.73, -0.93, -2.44};
-        const double Lengths[] = {6.1, 7.45, 6.8, 5.4};
-        const double Radii[] = {0.79, 0.81, 0.72, 0.57};
-        for (int32 Finger = 0; Finger < UE_ARRAY_COUNT(Spacing); ++Finger)
-        {
-            const double Y = Spacing[Finger] * Inner;
-            const double Length = Lengths[Finger];
-            const double Radius = Radii[Finger];
-            const FHandSection FingerSections[] = {
-                {{6.15, Y * 0.94, -0.1}, Radius * 0.92, Radius * 0.85},
-                {{7.37, Y, 0.0}, Radius, Radius * 0.90},
-                {{6.8 + Length * 0.43, Y * 1.14, -0.3}, Radius * 0.92, Radius * 0.79},
-                {{6.8 + Length * 0.76, Y * 1.18, -1.23}, Radius * 0.80, Radius * 0.72},
-                {{6.8 + Length * 0.93, Y * 1.16, -2.30}, Radius * 0.67, Radius * 0.61},
-                {{6.8 + Length, Y * 1.15, -2.58}, 0.06, 0.06}
-            };
-            if (Finger != 0)
-            {
-                PalmAndFingers.AddPart(FingerSections);
-                continue;
-            }
-            const FHandSection PinchingIndex[] = {
-                FingerSections[0], FingerSections[1], {{9.65, Y, 0.35}, 0.72, 0.64},
-                {{11.12, Y, 0.85}, 0.63, 0.57},
-                {Pinch + FVector(1.13, 0, 1.08), 0.49, 0.42},
-                {Pinch + FVector(0.68, 0, 0.64), 0.06, 0.06}
-            };
-            OpenPinch.AddPart(FingerSections);
-            ClosedPinch.AddPart(PinchingIndex);
-        }
-
-        UProceduralMeshComponent* Hand = NewObject<UProceduralMeshComponent>(this);
-        Hand->SetupAttachment(GetRootComponent());
-        Hand->SetCastShadow(false);
-        Hand->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-        Hand->SetHiddenInGame(true);
-        const FGripMesh* Meshes[] = {&PalmAndFingers, &OpenPinch, &ClosedPinch};
-        for (int32 Section = 0; Section < UE_ARRAY_COUNT(Meshes); ++Section)
-        {
-            const FGripMesh& Mesh = *Meshes[Section];
-            Hand->CreateMeshSection_LinearColor(Section, Mesh.Vertices, Mesh.Triangles, Mesh.Normals, Mesh.UVs, {}, {}, false);
-            Hand->SetMaterial(Section, Surface);
-        }
-        Hand->SetMeshSectionVisible(2, false);
-        Hand->RegisterComponent();
-        ControllerHands[Index] = Hand;
+        ControllerHands[Index] = BuildTransparentGripHand(GetRootComponent(),Index);
     }
 #endif
 }

@@ -1,4 +1,5 @@
 #include "WorkshopGameMode.h"
+#include "TransparentGripHand.h"
 
 #include "Camera/CameraComponent.h"
 #include "Components/InputComponent.h"
@@ -261,7 +262,7 @@ bool AWorkshopPawn::GetControllerGripPose(int32 Index, FTransform& Pose, bool* b
 
 FVector AWorkshopPawn::PinchOffset(int32 Index)
 {
-    return FVector(10.6, Index == 0 ? 2.4 : -2.4, -0.9);
+    return TransparentGripPinchOffset(Index);
 }
 
 FVector AWorkshopPawn::IndexTipOffset(int32 Index)
@@ -1235,6 +1236,12 @@ void AWorkshopHUD::DrawHUD()
     const float TextScale = ChineseFont ? Scale * 0.34f : Scale;
     if (Toys->IsRaceOpen())
     {
+        if (!Toys->IsRaceFinished() && Toys->GetRaceSeconds() > 0)
+        {
+            DrawRect(Dark, Left, Top, 350*Scale, 29*Scale);
+            DrawText(Pawn->RaceTimeCaption(*Toys),Cream,Left+12*Scale,Top+5*Scale,Font,TextScale);
+            return;
+        }
         DrawRect(Dark, Left, Top, 554 * Scale, 72 * Scale);
         DrawText(Toys->IsRaceFinished() ? TEXT("遥控赛车 · 计时完成") : TEXT("遥控赛车"),
             Cream, Left + 12 * Scale, Top + 5 * Scale, Font, TextScale);
@@ -1928,6 +1935,18 @@ void AWorkshopGameMode::Tick(float DeltaSeconds)
         break;
     case 19:
         Toys->DriveRace(DeltaSeconds, 1.0, 0.0, false, true);
+#if WITH_EDITOR
+        if (Toys->GetRaceSeconds() > 0 && !Toys->IsRaceFinished())
+        {
+            const APlayerController* Player = GetWorld()->GetFirstPlayerController();
+            const auto* RacePawn = Player ? Player->GetPawn<AWorkshopPawn>() : nullptr;
+            if (!Require(RacePawn && RacePawn->GetPlayCardLayout(*Toys,GetWorld()->GetTimeSeconds())
+                    == AWorkshopPawn::EPlayCardLayout::PlaybackTab,TEXT("the race keeps its full menu collapsed during timed driving")))
+            {
+                return;
+            }
+        }
+#endif
 #if !UE_BUILD_SHIPPING
         if (FMath::FloorToInt(SmokeTime / 3.0) > FMath::FloorToInt((SmokeTime - DeltaSeconds) / 3.0))
         {

@@ -8,10 +8,14 @@
 class ACameraActor;
 class UInstancedStaticMeshComponent;
 class UMaterialInterface;
+class UMaterialInstanceDynamic;
 class USceneComponent;
+class UProceduralMeshComponent;
 class UStaticMesh;
 class UStaticMeshComponent;
 class UTextRenderComponent;
+class UPoseableMeshComponent;
+class UMotionControllerComponent;
 
 UCLASS()
 class AOutdoorParkMode : public AGameModeBase
@@ -24,17 +28,61 @@ public:
     void Tick(float DeltaSeconds) override;
 
 private:
-    enum class EForm : uint8 { Cube, Cylinder, Sphere, Cone };
-    enum class EColor : uint8 { Sand, Cream, Wood, Coral, Teal, Gold, Blue, Steel, Water, Lawn, Leaf, Moss, Blossom, Glow, Brick, DarkLeaf, Flower, IvoryLight, Paving };
+    enum class EForm : uint8 { Cube, Cylinder, Sphere, Cone, Rounded, ChairShell, FerrisShell };
+    enum class EColor : uint8 { Sand, Cream, Wood, Coral, Teal, Gold, Blue, Steel, Water, Lawn, Leaf, Moss, Blossom, Glow, Brick, DarkLeaf, Flower, IvoryLight, Paving, Concrete, Asphalt, Glazing };
 
     void AssemblePark();
     void BuildParkScenery();
+    void BuildParkEntrance();
+    void BuildParkGroves();
+    void BuildCoasterPromenade();
+    void BuildWoodlandTrail();
+    void BuildParkWalkways(TConstArrayView<FVector> Centers);
+    void BuildParadeWalk();
+    void BuildParadeTheatre(FVector Road, FRotator AcrossRoad);
+    void StartParadeTheatre();
+    void UpdateParadeTheatre(float DeltaSeconds);
+    void BuildParadeWaterGarden(FVector Road, FRotator AcrossRoad);
+    void RegisterParkFootpath(TConstArrayView<FVector> Points, double HalfWidth);
+    FVector ConstrainToParkFootpaths(FVector Previous, FVector Requested) const;
+    void UpdateParkWalking(APlayerController* PC, float DeltaSeconds);
+    void BuildFountain(FVector Center, bool bFlightChairs);
+    void BuildEntryAvenue();
+    void GardenBed(FVector Center, FVector2D Radius, FRotator Facing, int32 Seed, bool bPalm);
+    void FanPalm(FVector Ground, double Scale, double Yaw);
+    void RestShelter(FVector Ground, FRotator Facing);
+    void BuildParkFrontage(FVector Front, FVector Walkway, FRotator Heading, int32 Style);
     void BuildCoaster(FVector Center);
+    void BuildCoasterStationFront(FVector Station);
+    bool HitsRideEntrance(const UTextRenderComponent* Label, FVector Origin, FVector Direction) const;
     void BuildFerrisWheel(FVector Center);
+    void BuildFerrisForecourt(FVector Center);
+    void StartFerrisRide();
+    void UpdateFerrisWheel(float DeltaSeconds);
+    void SetFerrisPose(double Angle);
     void BuildLogFlume(FVector Center);
+    void BuildFlumeBoardwalk(FVector Center);
+    double FlumeDockRiseAt(FVector Location) const;
+    void BuildFlumeCourse(FVector Center);
+    FTransform SampleFlumeCourse(const TArray<FVector>& Course, const TArray<double>& Distances, double Alpha) const;
+    void ResetFlumeBoat();
+    void StartFlume(bool bRide);
+    void FollowFlumeBoat(float DeltaSeconds);
+    void UpdateFlume(float DeltaSeconds);
+    void BuildFlumeSpray();
+    void PositionFlumeSpray(double Seconds);
     void BuildBumperCars(FVector Center);
+    void BuildBumperPavilion(FVector Center);
+    void StartBumperDrive();
+    void UpdateBumperCar(float DeltaSeconds);
     void BuildCarousel(FVector Center);
+    void BuildCarouselForecourt(FVector Center);
+    double CarouselWalkRiseAt(FVector Location) const;
+    void BuildFamilyPromenade();
     void BuildSwingRide(FVector Center);
+    void BuildFlightChairCanopy();
+    void StartFlightChairs();
+    void UpdateFlightChairs(float DeltaSeconds);
     void BuildPirateShip(FVector Center);
     void BuildGiantPendulum(FVector Center);
     void BuildSwingForecourt(FVector Origin, double HalfWidth);
@@ -42,22 +90,46 @@ private:
 
     void Form(EForm Shape, EColor Finish, FVector Location, FVector Dimensions, FRotator Rotation = FRotator::ZeroRotator, bool bLights = false);
     void Box(EColor Finish, FVector Location, FVector Dimensions, FRotator Rotation = FRotator::ZeroRotator);
+    void RoundedBox(EColor Finish, FVector Location, FVector Dimensions, FRotator Rotation = FRotator::ZeroRotator);
     void Disk(EColor Finish, FVector Location, double Radius, double Height);
     void Beam(EColor Finish, FVector From, FVector To, double Width);
     void Tube(EColor Finish, FVector From, FVector To, double Diameter);
     void Hoop(EColor Finish, FVector Center, FVector AxisA, FVector AxisB, double Radius, double Width, int32 Segments = 40);
     void Fence(FVector A, FVector B, double Height = 105.0);
+    void FixtureLight(FVector Position, float Lumens, float Radius);
     void Pavilion(FVector Center, FVector2D Dimensions, double Eave, EColor Roof);
-    void Track(TConstArrayView<FVector> Path, double Spacing, EColor Rail, bool bSupports, double Width = 11);
+    void BuildCoasterTrack(double Spacing, double Width);
     void Tree(FVector Ground, double Scale, bool bPink);
+    void Shrub(FVector Ground, double Height);
+    void PlantCards(FVector Ground, double Height, bool bShrub);
     UPROPERTY()
     TObjectPtr<UInstancedStaticMeshComponent> TreeCards[2];
-    void Sign(FVector Location, const TCHAR* Caption, FRotator Facing = FRotator(0, 180, 0));
+    UPROPERTY()
+    TObjectPtr<UInstancedStaticMeshComponent> ShrubCards[2];
+    UPROPERTY()
+    TObjectPtr<UInstancedStaticMeshComponent> ParkContactShadows;
+    UPROPERTY()
+    TObjectPtr<UInstancedStaticMeshComponent> ParkPalms;
+    UTextRenderComponent* Sign(FVector Location, const TCHAR* Caption, FRotator Facing = FRotator(0, 180, 0), double Scale = 1);
     void SetView(int32 Index);
     void UpdateAim();
+    void BuildParkHands();
+    bool UpdateParkHands();
+    bool UpdateParkPinch(int32 Index, bool bTracked, double Gap);
+    void CheckParkHandPreview();
+    void PositionRideControls();
+    bool IsRideInProgress() const;
+    void UpdateRideControls(APlayerController* PC, float DeltaSeconds);
+    void UpdateRideControlVisibility(bool bCompact, bool bReveal, double DeltaSeconds);
+    void SetRideHintAvailable(bool bAvailable);
+    static FLinearColor RideControlColor(bool bPrimary, bool bFocused);
+    UStaticMeshComponent* CreateControlBacking(UTextRenderComponent* Label, double Width, bool bPrimary);
     void BuildDirectory();
+    void EnterParadeWalk();
     void UpdateTower(float DeltaSeconds);
     void MoveTower(double Height);
+    void StartCarousel(int32 Horse = INDEX_NONE);
+    void StopCarousel();
     void UpdateCarousel(float DeltaSeconds);
     void Confirm();
     void ConfirmTouch(ETouchIndex::Type Finger, FVector Position);
@@ -73,6 +145,12 @@ private:
     FTransform SampleCoaster(double Distance) const;
     void UpdateCoaster(float DeltaSeconds);
     void StopCoaster();
+    void SetCoasterGateAngle(double Angle);
+    void BuildCoasterTrain(double TrackStartX, FVector Station);
+    void SeatCoaster();
+    void StartCoaster();
+    void FollowCoaster();
+    void SetCoasterRestraintAngle(double Angle);
 
     UPROPERTY()
     TObjectPtr<USceneComponent> ParkRoot;
@@ -91,11 +169,23 @@ private:
     UPROPERTY()
     TObjectPtr<UMaterialInterface> TurfSurface;
     UPROPERTY()
+    TObjectPtr<UMaterialInterface> WaterSurface;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> ConcreteSurface;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> AsphaltSurface;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> CabinGlass;
+    UPROPERTY()
     TObjectPtr<UStaticMesh> DomeMesh;
     UPROPERTY()
     TObjectPtr<UMaterialInterface> DomeMaterial;
     UPROPERTY()
     TObjectPtr<UTextRenderComponent> ReturnLabel;
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> ReturnBacking;
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> RideBacking;
     UPROPERTY()
     TObjectPtr<UStaticMeshComponent> AimDot;
     UPROPERTY()
@@ -103,7 +193,7 @@ private:
     UPROPERTY()
     TArray<TObjectPtr<UStaticMeshComponent>> ConstellationLines;
     UPROPERTY()
-    TObjectPtr<UStaticMesh> Forms[4];
+    TObjectPtr<UStaticMesh> Forms[7];
     UPROPERTY()
     TMap<int32, TObjectPtr<UInstancedStaticMeshComponent>> Batches;
 
@@ -113,6 +203,17 @@ private:
         FVector LookAt;
     };
     FView Views[10]{};
+    struct FParkFootpath
+    {
+        FVector Start;
+        FVector End;
+        double HalfWidth;
+    };
+    TArray<FParkFootpath> ParkFootpaths;
+    bool bAwayFromParkDirectory = false;
+    bool bAimingParadeEntry = false;
+    bool bAimingParadeTheatre = false;
+    double ParadeTheatreTime = -1;
     struct FRidePart
     {
         UInstancedStaticMeshComponent* Mesh = nullptr;
@@ -128,19 +229,120 @@ private:
         int32 FirstGondolaPart = MAX_int32;
     };
     FSwingRide SwingRides[2];
+    struct FHangingAssembly
+    {
+        FVector Hanger;
+        TArray<FRidePart> Parts;
+    };
+    TArray<FHangingAssembly> FerrisCabins;
+    TArray<FHangingAssembly> FlightChairs;
+    UPROPERTY()
+    TObjectPtr<USceneComponent> ChairRotor;
+    FVector ChairsCenter = FVector::ZeroVector;
+    bool bRecordingChairCanopy = false;
+    int32 RecordingChair = INDEX_NONE;
+    double ChairTime = -1;
+    bool bFlightChairSeated = false;
+    FTransform ChairBoardingView;
+    UPROPERTY()
+    TObjectPtr<USceneComponent> FerrisRotor;
+    FVector FerrisHub = FVector::ZeroVector;
+    FView FerrisObservation{};
+    static constexpr int32 FerrisBoardingCabin = 12;
+    static constexpr double FerrisRiseSeconds = 24;
+    static constexpr double FerrisSummitSeconds = 16;
+    static constexpr double FerrisDescentSeconds = 25;
+    int32 FerrisDoorStart = MAX_int32;
+    double FerrisDoorOpen = 1.0;
+    bool bRecordingFerrisRim = false;
+    int32 RecordingFerrisCabin = INDEX_NONE;
+    double FerrisTime = -1;
     struct FCoasterCar
     {
         double StartDistance = 0;
         FTransform RestFrame;
         TObjectPtr<UStaticMeshComponent> Body;
+        TArray<TObjectPtr<UStaticMeshComponent>> Restraints;
     };
+    static constexpr double CoasterSeatX = 13;
+    static constexpr double CoasterSeatHeight = 149;
+    static constexpr double CoasterRestraintOpen = 78;
     FCoasterCar CoasterCars[4];
     TArray<FVector> CoasterPath;
+    TArray<double> CoasterBank;
     TArray<double> CoasterDistances;
     double CoasterDistance = 0;
     bool bCoasterActive = false;
+    bool bCoasterSeated = false;
+    double CoasterRestraintAngle = CoasterRestraintOpen;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USceneComponent>> CoasterGates;
+    double CoasterGateAngle = 75;
+    UPROPERTY()
+    TObjectPtr<UTextRenderComponent> RideEntranceLabels[10];
+    FTransform WalkupReturnPose;
+    int32 WalkupRide = INDEX_NONE;
+    bool bAimingRideEntrance = false;
+    bool bFerrisWalkupBoarded = false;
     UPROPERTY()
     TObjectPtr<USceneComponent> PirateHull;
+    UPROPERTY()
+    TObjectPtr<UProceduralMeshComponent> FlumeBoat;
+    UPROPERTY()
+    TObjectPtr<UInstancedStaticMeshComponent> FlumeMist;
+    UPROPERTY()
+    TObjectPtr<UInstancedStaticMeshComponent> FlumeFoam;
+    UPROPERTY()
+    TObjectPtr<UMaterialInstanceDynamic> FlumeMistMaterial;
+    UPROPERTY()
+    TObjectPtr<UMaterialInstanceDynamic> FlumeFoamMaterial;
+    struct FFlumeParticle
+    {
+        FVector Origin;
+        FVector Velocity;
+        double Size;
+        double Start;
+        double Spin;
+    };
+    TArray<FFlumeParticle> FlumeParticles;
+    TArray<FTransform> FlumeMistTransforms;
+    TArray<FTransform> FlumeFoamTransforms;
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> BumperCar;
+    UPROPERTY()
+    TArray<TObjectPtr<UStaticMeshComponent>> BumperRivals;
+    void PositionBumperRivals();
+    void DressBumperCar(UStaticMeshComponent* Car, FLinearColor Paint);
+    UPROPERTY()
+    TObjectPtr<UTextRenderComponent> BumperBoardSign;
+    bool bAimingBumperBoard = false;
+    bool bBumperWalkupDriven = false;
+    FVector BumperVelocity = FVector::ZeroVector;
+    TArray<FVector> BumperRivalOffsets;
+    FVector BumperCenter = FVector::ZeroVector;
+    double BumperTime = 0;
+    FVector AimDirection = FVector::ForwardVector;
+    bool bBumperDriving = false;
+    FVector FlumeLiftStart = FVector::ZeroVector;
+    FVector FlumeLiftEnd = FVector::ZeroVector;
+    FVector FlumeStart = FVector::ZeroVector;
+    FVector FlumeSplash = FVector::ZeroVector;
+    TArray<FVector> FlumeCruise, FlumeTurn, FlumeReturn;
+    TArray<double> FlumeCruiseDistances, FlumeTurnDistances, FlumeReturnDistances;
+    double FlumeCruiseSeconds = 0;
+    static constexpr double FlumeLiftSeconds = 6.8;
+    static constexpr double FlumeTurnSeconds = 3.2;
+    static constexpr double FlumeDropSeconds = 3.3;
+    static constexpr double FlumeReturnSeconds = 7.7;
+    UPROPERTY()
+    TObjectPtr<UTextRenderComponent> FlumeBoardSign;
+    UPROPERTY()
+    TObjectPtr<UTextRenderComponent> FlumeDockBoardSign;
+    FVector FlumeDockRampStart;
+    bool bAimingFlumeBoard = false;
+    bool bFlumeRiding = false;
+    double FlumeTime = -1;
     UPROPERTY()
     TObjectPtr<UStaticMeshComponent> SwingTarget;
     int32 RecordingSwing = INDEX_NONE;
@@ -155,8 +357,24 @@ private:
     UPROPERTY()
     TArray<TObjectPtr<UTextRenderComponent>> DirectoryLabels;
     UPROPERTY()
+    TObjectPtr<UTextRenderComponent> ParadeDirectoryLabel;
+    UPROPERTY()
+    TObjectPtr<UTextRenderComponent> ParadeTheatreLabel;
+    UPROPERTY()
+    TArray<TObjectPtr<class UPointLightComponent>> ParadeTheatreLights;
+    UPROPERTY()
     TObjectPtr<USceneComponent> CarouselDrive;
+    UPROPERTY()
+    TArray<TObjectPtr<USceneComponent>> CarouselHorses;
+    TArray<double> CarouselRestHeights;
+    UPROPERTY()
+    TObjectPtr<UTextRenderComponent> CarouselBoardSigns[2];
+    UPROPERTY()
+    TObjectPtr<UTextRenderComponent> CarouselUpperGateSign;
+    int32 CarouselBoardDeck = INDEX_NONE;
+    int32 CarouselMountedHorse = INDEX_NONE;
     bool bRecordingCarousel = false;
+    static constexpr double CarouselRunSeconds = 28;
     double CarouselTime = -1;
     TArray<FRidePart> TowerSeats;
     bool bRecordingTower = false;
@@ -168,14 +386,27 @@ private:
     int32 FocusedStar = INDEX_NONE;
     TArray<FVector> ConstellationNodes;
     TArray<int32> ConnectedStars;
+    UPROPERTY()
+    TObjectPtr<UPoseableMeshComponent> ParkTrackedHands[2];
+    UPROPERTY()
+    TObjectPtr<UProceduralMeshComponent> ParkGripHands[2];
+    UPROPERTY()
+    TObjectPtr<UMotionControllerComponent> ParkGripSources[2];
+    TArray<int32> ParkHandJointOrder[2];
+    bool bParkPinchArmed[2]{};
     bool bWasPinched[2]{};
+    bool bCaptureParkHands = false;
     bool bEffectVisible = false;
     bool bAimingReturn = false;
+    bool bRideHintAvailable = false;
+    bool bRideControlsCompact = false;
+    double RideControlsSeconds = 0;
     bool bWasXR = false;
+    double ControlEyeHeight = 155;
     bool bEmulator = false;
     TOptional<FVector2D> TouchAim;
     TOptional<FVector2D> LastMouse;
-    double MouseMovedAt = -10;
+    bool bMouseAim = false;
     double LastConfirmTime = -1;
     FVector EmulatorHandPoint = FVector::ZeroVector;
     bool bEmulatorHandAim = false;
