@@ -4,6 +4,7 @@
 #include "Components/BoxComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
@@ -178,10 +179,11 @@ void UChildlikeToyScene::BuildLighting(bool bPicoLighting)
 
 void UChildlikeToyScene::BuildTable()
 {
-    UMaterialInterface* Walnut = Finish(WorkshopWood, FColor(242, 230, 217), 0.82f);
-    BuildTabletop(Walnut);
+    auto* Oak = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/WorkshopOak.WorkshopOak"));
+    UMaterialInterface* TableWood = Finish(Oak ? Oak : WorkshopWood.Get(), FColor(205, 177, 150), 0.78f);
+    BuildTabletop(TableWood);
 
-    Box(SceneRoot, {TableX, 0, TableHeight - 5.4}, {TableDepth - 15, TableWidth - 14, 4.0}, Walnut);
+    Box(SceneRoot, {TableX, 0, TableHeight - 5.4}, {TableDepth - 15, TableWidth - 14, 4.0}, TableWood);
     for (double Side : {-1.0, 1.0})
     {
         const double X = TableX + Side * (TableDepth * 0.5 - 7.4);
@@ -189,7 +191,7 @@ void UChildlikeToyScene::BuildTable()
         for (double Edge : {-1.0, 1.0})
         {
             const double Y = Edge * (TableWidth * 0.5 - 7.0);
-            Cylinder(SceneRoot, {X, Y, Length * 0.5}, 2.35f, Length, Walnut);
+            Cylinder(SceneRoot, {X, Y, Length * 0.5}, 2.35f, Length, TableWood);
         }
     }
 }
@@ -342,6 +344,15 @@ void UChildlikeToyScene::BuildWorkshopBackdrop()
     // Reading nook along the living-room window. Keep the central play area clear.
     PlaceSceneryProp(WorkshopBackdrop, TEXT("/Game/RealScenery/Sofa/sofa_03/StaticMeshes/sofa_03"), {147,-163,1}, 180, 0.69f);
     PlaceSceneryProp(WorkshopBackdrop, TEXT("/Game/RealScenery/Pendant/modern_ceiling_lamp_01/StaticMeshes/modern_ceiling_lamp_01"), {161,-101,195}, 0, 0.66f);
+    auto* ReadingLight = CreatePart<UPointLightComponent>(GetOwner(), WorkshopBackdrop, FVector(161,-101,184));
+    ReadingLight->SetMobility(EComponentMobility::Movable);
+    ReadingLight->SetIntensityUnits(ELightUnits::Lumens);
+    ReadingLight->SetIntensity(36.0f);
+    ReadingLight->SetAttenuationRadius(270.0f);
+    ReadingLight->SetSourceRadius(14.0f);
+    ReadingLight->SetLightColor(FLinearColor(FColor(255,227,195)));
+    ReadingLight->SetCastShadows(false);
+    ReadingLight->RegisterComponent();
     // The leaves and pot share the origin from the original plant scan.
     PlaceSceneryProp(WorkshopBackdrop, TEXT("/Game/RealScenery/Houseplant/potted_plant_02/StaticMeshes/potted_plant_02_pot"), {230,192,0}, 35, 0.9f);
     PlaceSceneryProp(WorkshopBackdrop, TEXT("/Game/RealScenery/Houseplant/potted_plant_02/StaticMeshes/potted_plant_02_leaves"), {230,192,0}, 35, 0.9f);
@@ -627,9 +638,10 @@ FVector UChildlikeToyScene::TabletopPlacement(int32 Index)
 
 void UChildlikeToyScene::BuildYoYo()
 {
-    UMaterialInterface* Cherry = Surface(FColor(197, 50, 38), 0.27f, 0.14f);
+    UMaterialInterface* Cherry = Surface(FColor(174, 43, 47), 0.27f, 0.49f);
     UMaterialInterface* Steel = Surface(FColor(186, 203, 208), 0.23f, 0.82f);
     UMaterialInterface* Pearl = Surface(FColor(246, 217, 157), 0.54f);
+    UMaterialInterface* Inlay = Surface(FColor(64, 28, 36), 0.62f);
     UMaterialInterface* Thread = Surface(FColor(238, 221, 180), 0.75f);
     YoYoPosition = TabletopPlacement(0);
     YoYo = Pivot(YoYoPosition, SceneRoot);
@@ -637,14 +649,23 @@ void UChildlikeToyScene::BuildYoYo()
 
     const FVector2D Half[] = {{0,-1.34},{1.35,-1.34},{2.64,-1.20},{3.58,-0.32},{4.55,0.47},
         {5.05,1.01},{5.06,1.46},{4.80,1.90},{4.20,2.14},{3.82,2.14},{3.55,1.86},{2.42,1.80},{0,1.80}};
+    const FVector2D RimBevel[] = {{5.061,1.27},{5.062,1.45},{5.008,1.54}};
+    const FVector2D RimInlay[] = {{4.72,1.99},{4.59,2.10},{4.14,2.18},{4.13,2.14}};
+    const FVector2D MachinedRings[] = {{3.36,1.98},{3.24,2.15},{3.00,2.16},{2.90,2.25},
+        {2.66,2.27},{2.53,2.38},{2.36,2.34}};
     for (double Side : {-1.0, 1.0})
     {
         USceneComponent* Shell = Pivot({0, Side * 2.55, 0}, YoYo);
         Shell->SetRelativeRotation(FRotator(0, 0, Side * 90));
         Lathe(Shell, FVector::ZeroVector, Half, Cherry);
+        Lathe(Shell, FVector::ZeroVector, RimBevel, Steel);
+        Lathe(Shell, FVector::ZeroVector, RimInlay, Inlay);
+        Lathe(Shell, FVector::ZeroVector, MachinedRings, Steel);
         Cylinder(Shell, {0, 0, 2.12}, 2.43, 0.38, Steel);
-        Cylinder(Shell, {0, 0, 2.33}, 1.30, 0.24, Pearl);
-        Cylinder(Shell, {0, 3.23, 1.94}, 0.38, 0.26, Pearl);
+        Cylinder(Shell, {0, 0, 2.33}, 1.30, 0.24, Inlay);
+        Cylinder(Shell, {0, 0, 2.47}, 0.82, 0.09, Pearl);
+        Cylinder(Shell, {0, 0, 2.525}, 0.35, 0.035, Steel);
+        Box(Shell, {0, 0, 2.549}, {0.41,0.075,0.022}, Inlay);
     }
     Cylinder(YoYo, FVector::ZeroVector, 0.72, 5.8, Steel, FRotator(0, 0, 90));
     const FVector2D Loop[] = {{0.83, 0}, {0.85, -0.06}, {0.92, -0.09}, {0.99, -0.06}, {1.02, 0},
@@ -670,24 +691,92 @@ void UChildlikeToyScene::BuildYoYo()
 
 void UChildlikeToyScene::BuildTop()
 {
-    UMaterialInterface* Grape = Surface(FColor(72, 108, 172), 0.31f, 0.21f);
+    UMaterialInterface* Grape = Surface(FColor(48, 82, 156), 0.32f, 0.36f);
     UMaterialInterface* Gold = Surface(FColor(234, 170, 62), 0.28f, 0.60f);
+    UMaterialInterface* Grip = Surface(FColor(31, 40, 63), 0.72f);
     const FVector2D Profile[] = {{0,0},{0.16,0.02},{0.31,0.16},{0.55,0.67},{1.6,1.34},
         {3.45,2.10},{5.25,3.40},{6.05,4.38},{6.14,5.16},{5.72,5.74},{4.63,6.39},{2.75,6.85},
         {1.16,7.04},{0.91,7.31},{0.88,10.20},{1.10,10.36},{1.17,10.81},{0.86,11.10},{0,11.10}};
     const FVector Position = TabletopPlacement(1);
     TopRest = FTransform(FRotator(-87, -94, 0), Position + FVector(0, 0, 5.9));
     Top = Lathe(SceneRoot, Position, Profile, Grape, true);
+    auto* ToolSteel = Surface(FColor(162,175,182),.21f,.77f);
+    const FVector2D TipSleeve[] = {{0,.012},{.16,.03},{.315,.172},{.44,.43},{.53,.65}};
+    Lathe(Top,FVector::ZeroVector,TipSleeve,ToolSteel);
+    const FVector2D ShoulderRing[] = {{2.32,6.91},{2.27,6.99},{2.18,7.05},{2.06,7.03}};
+    Lathe(Top, FVector::ZeroVector, ShoulderRing, Gold);
     Cylinder(Top, {0, 0, 5.03}, 6.16, 0.14, Gold);
     Cylinder(Top, {0, 0, 7.04}, 1.95, 0.22, Gold);
     Cylinder(Top, {0, 0, 10.8}, 1.19, 0.40, Gold);
-    Cylinder(Top, {0, 0, 0.3}, 0.39, 0.38, Gold);
+    const FVector2D EdgeCap[] = {{6.154,4.78},{6.149,4.92},{6.143,5.10}};
+    Lathe(Top,FVector::ZeroVector,EdgeCap,ToolSteel);
+    for (int32 Ridge = 0; Ridge < 10; ++Ridge)
+    {
+        const FRotator Around(0, Ridge*36.0, 0);
+        Box(Top, Around.Vector()*.90+FVector(0,0,8.82), {.16,.25,2.0}, Grip)->SetRelativeRotation(Around);
+    }
     Top->SetRelativeTransform(TopRest);
     Top->SetMassOverrideInKg(NAME_None, 0.086f);
     Top->SetLinearDamping(0.04f);
     Top->SetAngularDamping(0.21f);
     SetContactMaterial(Top, 0.26f, 0.15f);
     Top->BodyInstance.bUseCCD = true;
+}
+
+FVector UChildlikeToyScene::GetTopTargetCenter()
+{
+    return {TableX-20.0,-12.0,TableHeight+.07};
+}
+
+void UChildlikeToyScene::BuildTopTarget()
+{
+    TopTarget = Pivot(GetTopTargetCenter(),SceneRoot);
+    TopTargetIdle = Surface(FColor(197,152,101),.68f);
+    TopTargetLit = Surface(FColor(102,224,170),.65f);
+    for (double Radius : {TopTargetRadius,TopPrecisionRadius})
+    {
+        const FVector2D Ring[] = {{Radius,0},{Radius-.24,.025},{Radius-.62,.025},{Radius-.73,0}};
+        Lathe(TopTarget,FVector::ZeroVector,Ring,TopTargetIdle)->SetCastShadow(false);
+    }
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(TopTargetDots); ++Index)
+    {
+        const FRotator Angle(0,Index*45.0,0);
+        TopTargetDots[Index] = Cylinder(TopTarget, Angle.Vector()*(TopTargetRadius+1.4), .48f,.15f,TopTargetIdle);
+        TopTargetDots[Index]->SetCastShadow(false);
+    }
+    ShowTopTarget(false,false,0.0f);
+}
+
+void UChildlikeToyScene::ShowTopTarget(bool bVisible, bool bPrecision, float Progress)
+{
+    if (!TopTarget)
+    {
+        return;
+    }
+    if (TopTarget->bHiddenInGame == bVisible)
+    {
+        TopTarget->SetHiddenInGame(!bVisible,true);
+    }
+    if (!bVisible)
+    {
+        return;
+    }
+    const int32 Lit = FMath::FloorToInt(Progress*UE_ARRAY_COUNT(TopTargetDots));
+    const double DotRadius = (bPrecision ? TopPrecisionRadius : TopTargetRadius)+1.4;
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(TopTargetDots); ++Index)
+    {
+        auto* Dot = TopTargetDots[Index].Get();
+        const FVector Location = FRotator(0,Index*45.0,0).Vector()*DotRadius;
+        if (!Dot->GetRelativeLocation().Equals(Location,.01))
+        {
+            Dot->SetRelativeLocation(Location);
+        }
+        UMaterialInterface* Finish = Index < Lit ? TopTargetLit.Get() : TopTargetIdle.Get();
+        if (Dot->GetMaterial(0) != Finish)
+        {
+            Dot->SetMaterial(0,Finish);
+        }
+    }
 }
 
 void UChildlikeToyScene::BuildCar()
@@ -792,7 +881,9 @@ void UChildlikeToyScene::BuildCar()
     Box(Chassis, {-9.49, 0, -0.58}, {1.02, 9.50, 1.17}, Bumper);
     Box(Chassis, {9.84, 0, 0.24}, {0.24, 4.15, 0.86}, Bumper);
     Box(Chassis, {-10.04, 0, 0.49}, {0.18, 2.1, 0.58}, Cream);
-    const FVector2D Tire[] = {{0,-1.07},{2.24,-1.07},{2.52,-0.73},{2.52,0.73},{2.24,1.07},{0,1.07}};
+    const FVector2D Tire[] = {{0,-1.07},{2.24,-1.07},{2.52,-.73},{2.52,-.39},{2.46,-.32},
+        {2.46,-.26},{2.52,-.21},{2.52,.21},{2.46,.26},{2.46,.32},{2.52,.39},
+        {2.52,.73},{2.24,1.07},{0,1.07}};
     int32 Index = 0;
     for (double Side : {-1.0, 1.0})
     {
@@ -872,7 +963,7 @@ void UChildlikeToyScene::ShowCarGates(int32 Passed)
 
 void UChildlikeToyScene::BuildCube()
 {
-    UMaterialInterface* Body = Surface(FColor(38, 39, 42), 0.66f);
+    UMaterialInterface* Body = Surface(FColor(38, 40, 45), 0.56f);
     CubeBody = CollisionBox(TabletopPlacement(3), FVector(3.67));
     CubeBody->SetRelativeRotation(FRotator(0, 27, 0));
     CubeBody->SetMassOverrideInKg(NAME_None, 0.105f);
@@ -881,6 +972,9 @@ void UChildlikeToyScene::BuildCube()
     CubeFrame = Pivot(FVector::ZeroVector, CubeBody);
     CubeFrame->SetRelativeScale3D(FVector(0.53));
     CubeHome = CubeBody->GetComponentTransform();
+    auto* Rounded = LoadObject<UStaticMesh>(nullptr,
+        TEXT("/Game/RealScenery/ParkFittings/RoundedFitting/StaticMeshes/RoundedFitting.RoundedFitting"));
+    UStaticMesh* TileMesh = Rounded ? Rounded : CubeMesh.Get();
     const FColor Colors[] = {FColor(239, 242, 233), FColor(239, 197, 34), FColor(35, 153, 103),
         FColor(31, 97, 192), FColor(244, 113, 37), FColor(196, 44, 47)};
     UMaterialInterface* Faces[6];
@@ -896,6 +990,13 @@ void UChildlikeToyScene::BuildCube()
         Rim->SetHiddenInGame(true);
         Rim->SetCastShadow(false);
     }
+    auto* Guide = Finish(Glow ? Glow : Paint.Get(),FColor(249,232,178),.54f);
+    for (auto& Part : CubePracticeArrow)
+    {
+        Part = Box(CubeFrame,FVector::ZeroVector,FVector::OneVector,Guide);
+        Part->SetHiddenInGame(true);
+        Part->SetCastShadow(false);
+    }
 
     for (int32 X = -1; X <= 1; ++X)
     {
@@ -910,7 +1011,7 @@ void UChildlikeToyScene::BuildCube()
                 }
                 USceneComponent* Cubie = Pivot(FVector(Cell) * 4.65, CubeFrame);
                 Cubies.Add({Cubie, Cell, Cell, FQuat::Identity});
-                Box(Cubie, FVector::ZeroVector, FVector(4.54), Body);
+                Shape(TileMesh, Cubie, FVector::ZeroVector, FVector(4.54), Body);
                 for (int32 Face = 0; Face < 6; ++Face)
                 {
                     const int32 Axis = Face / 2;
@@ -920,7 +1021,7 @@ void UChildlikeToyScene::BuildCube()
                         FVector Offset(0), Size(4.13);
                         Offset[Axis] = 2.29 * Side;
                         Size[Axis] = 0.18;
-                        Box(Cubie, Offset, Size, Faces[Face]);
+                        Shape(TileMesh, Cubie, Offset, Size, Faces[Face]);
                     }
                 }
             }

@@ -1,6 +1,8 @@
 #include "OutdoorParkMode.h"
 #include "OutdoorParkLayout.h"
 #include "SceneryProp.h"
+#include "Components/TextRenderComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
 
 void AOutdoorParkMode::BuildCarouselForecourt(FVector Center)
 {
@@ -54,12 +56,15 @@ void AOutdoorParkMode::BuildCarouselForecourt(FVector Center)
         {
             const double X = Begin+Direction*(Step+.5)*75;
             Box(EColor::Concrete,At(X,Y,Base+Step*23.5+10),{76,StairWidth,20});
+            Box(EColor::Steel,At(X-Direction*31,Y,Base+Step*23.5+20.5),{10,StairWidth-5,2.4});
+            Box(EColor::Sand,At(X-Direction*25,Y,Base+Step*23.5+21),{3.5,StairWidth-20,1.6});
         }
         for (double Side : {-1.0,1.0})
         {
             const double Edge = Y+Side*(StairWidth/2-8);
             const FVector A = At(Begin,Edge,Base+95);
             const FVector B = At(Begin+Direction*975,Edge,Base+400);
+            Beam(EColor::Teal,A-FVector(0,0,112),B-FVector(0,0,112),17);
             Tube(EColor::Steel,A,B,7);
             Tube(EColor::Teal,A-FVector(0,0,33),B-FVector(0,0,33),6);
             for (double P : {0.0,.25,.50,.75,1.0})
@@ -100,8 +105,79 @@ void AOutdoorParkMode::BuildCarouselForecourt(FVector Center)
     RegisterParkFootpath(Steps,43);
     CarouselUpperGateSign = Sign(At(529,518,774),TEXT("二层乘坐"),FRotator(0,90,0),.68);
     Box(EColor::Teal,At(602,516,697),{11,11,122});
+
+    auto* Finish = Surface ? UMaterialInstanceDynamic::Create(Surface,this) : nullptr;
+    if (Finish)
+    {
+        Finish->SetVectorParameterValue(TEXT("Tint"),FLinearColor(FColor(181,138,68)));
+        Finish->SetScalarParameterValue(TEXT("Roughness"),.62f);
+    }
+    for (int32 Deck = 0; Deck < 2; ++Deck)
+    {
+        const FVector Opening = Deck == 0 ? At(-956,-78,29) : At(531,614,641);
+        const FRotator Frame(0,Deck == 0 ? 0 : -90,0);
+        const double HingeWidth = Deck == 0 ? 94 : 84;
+        for (int32 Leaf = 0; Leaf < 2; ++Leaf)
+        {
+            const double Side = Leaf == 0 ? -1 : 1;
+            const FVector Hinge = Opening+Frame.RotateVector(FVector(0,HingeWidth*Side,0));
+            RoundedBox(EColor::Teal,Hinge+FVector(0,0,43),{16,17,91});
+            auto* Gate = NewObject<USceneComponent>(this);
+            Gate->SetupAttachment(ParkRoot);
+            Gate->SetRelativeLocation(Hinge);
+            Gate->RegisterComponent();
+            CarouselBoardingGates[Deck*2+Leaf] = Gate;
+            const auto Slat = [&](FVector Position,FVector Scale)
+            {
+                if (auto* Panel = PlaceSceneryProp(Gate,TEXT("/Engine/BasicShapes/Cube"),Position,0,1))
+                {
+                    Panel->SetRelativeScale3D(Scale);
+                    if (Finish)
+                    {
+                        Panel->SetMaterial(0,Finish);
+                    }
+                }
+            };
+            for (double Z : {24.0,73.0})
+            {
+                Slat({0,-Side*HingeWidth*.47,Z},{.055,HingeWidth*.0094,.055});
+            }
+            for (int32 Rung = 0; Rung < 4; ++Rung)
+            {
+                Slat({0,-Side*HingeWidth*(.13+Rung*.21),49},{.036,.036,.49});
+            }
+        }
+        const FVector Post = Deck == 0 ? At(-930,187,183) : At(660,646,769);
+        Tube(EColor::Teal,Post-FVector(0,0,Deck == 0 ? 153 : 126),Post,8);
+        CarouselBoardingStatus[Deck] = Sign(Post,TEXT("可以乘坐"),
+            FRotator(0,Deck == 0 ? 180 : 90,0),.67);
+        CarouselBoardingStatus[Deck]->SetTextRenderColor(FColor(211,246,218));
+    }
+    PositionCarouselBoardingGates(1);
 }
 
+void AOutdoorParkMode::PositionCarouselBoardingGates(double OpenAmount)
+{
+    const bool bReady = OpenAmount >= .99;
+    const bool bStatusChanged = bReady != bCarouselBoarding;
+    bCarouselBoarding = bReady;
+    for (int32 Deck = 0; Deck < 2; ++Deck)
+    {
+        if (CarouselBoardingStatus[Deck] && bStatusChanged)
+        {
+            CarouselBoardingStatus[Deck]->SetText(FText::FromString(bReady ? TEXT("可以乘坐") : TEXT("暂停乘坐")));
+            CarouselBoardingStatus[Deck]->SetTextRenderColor(bReady ? FColor(211,246,218) : FColor(255,206,131));
+        }
+        for (int32 Leaf = 0; Leaf < 2; ++Leaf)
+        {
+            if (auto* Gate = CarouselBoardingGates[Deck*2+Leaf].Get())
+            {
+                const double Side = Leaf == 0 ? -1 : 1;
+                Gate->SetRelativeRotation(FRotator(0,(Deck == 0 ? 0 : -90)+Side*90*OpenAmount,0));
+            }
+        }
+    }
+}
 
 double AOutdoorParkMode::CarouselWalkRiseAt(FVector Location) const
 {

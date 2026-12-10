@@ -31,6 +31,9 @@ public:
 
     void LoadRecord();
     void Start(UChildlikeToyScene& Toys, int32 StartRound = 0, float CheckpointSeconds = 0.0f);
+    void StartTopChallenge(UChildlikeToyScene& Toys, bool bPrecision);
+    bool IsStandaloneTop() const { return bStandaloneTop; }
+    bool IsPrecisionTop() const { return bPrecisionTop; }
     void Retry(UChildlikeToyScene& Toys);
     void Next(UChildlikeToyScene& Toys);
     void Leave(UChildlikeToyScene& Toys);
@@ -58,5 +61,7 @@ private:
     bool bNewRecord = false;
     bool bMissedGate = false;
     bool bCarWasRollingOnTable = false;
+    bool bStandaloneTop = false;
+    bool bPrecisionTop = false;
     FVector LastCarPosition = FVector::ZeroVector;
 };

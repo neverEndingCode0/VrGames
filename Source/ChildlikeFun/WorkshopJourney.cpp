@@ -86,6 +86,7 @@ void AWorkshopPawn::LeaveJourney(UChildlikeToyScene& Toys)
 
 void AWorkshopPawn::ReturnToPark(UChildlikeToyScene& Toys)
 {
+    ExitTableGame(Toys);
     ExitRace(Toys);
     LeaveJourney(Toys);
     if (BuilderPanel != EBuilderPanel::Closed)

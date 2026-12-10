@@ -46,7 +46,119 @@ struct FGroundSurface
         }
     }
 
-    void Section(UProceduralMeshComponent* Mesh, int32 Index) const
+    FGroundSurface OutsidePaving(const FGroundSurface& Paving) const
+    {
+        // A curb may follow one road's shoulder through the surface of a crossing.
+        // Subtract walkable paving in plan so only exposed shoulders receive curb stone.
+        const auto Plan = [](const FVector& Point) { return FVector2D(Point.X, Point.Y); };
+        const auto SignedArea = [&](const FVector& A, const FVector& B, const FVector& C)
+        {
+            return FVector2D::CrossProduct(Plan(B - A), Plan(C - A));
+        };
+        struct FClipTriangle
+        {
+            FVector Corners[3];
+            FBox2D Bounds = FBox2D(ForceInit);
+        };
+        TArray<FClipTriangle> Clips;
+        Clips.Reserve(Paving.Triangles.Num() / 3);
+        for (int32 Index = 0; Index < Paving.Triangles.Num(); Index += 3)
+        {
+            const FVector A = Paving.Points[Paving.Triangles[Index]];
+            const FVector B = Paving.Points[Paving.Triangles[Index+1]];
+            const FVector C = Paving.Points[Paving.Triangles[Index+2]];
+            const double Area = SignedArea(A,B,C);
+            if (FMath::Abs(Area) > UE_DOUBLE_SMALL_NUMBER)
+            {
+                auto& Clip = Clips.Add_GetRef({{A, Area > 0 ? B : C, Area > 0 ? C : B}});
+                Clip.Bounds += Plan(A);
+                Clip.Bounds += Plan(B);
+                Clip.Bounds += Plan(C);
+            }
+        }
+
+        using FPolygon = TArray<FVector,TInlineAllocator<8>>;
+        FGroundSurface Visible;
+        for (int32 Index = 0; Index < Triangles.Num(); Index += 3)
+        {
+            const FPolygon Triangle{Points[Triangles[Index]],Points[Triangles[Index+1]],Points[Triangles[Index+2]]};
+            FBox2D Bounds(ForceInit);
+            for (const FVector& Point : Triangle)
+            {
+                Bounds += Plan(Point);
+            }
+            TArray<FPolygon,TInlineAllocator<8>> Fragments{Triangle};
+            for (const FClipTriangle& Clip : Clips)
+            {
+                if (Fragments.IsEmpty())
+                {
+                    break;
+                }
+                if (!Bounds.Intersect(Clip.Bounds))
+                {
+                    continue;
+                }
+                TArray<FPolygon,TInlineAllocator<8>> Kept;
+                for (const FPolygon& Piece : Fragments)
+                {
+                    FPolygon Remainder = Piece;
+                    TArray<FPolygon,TInlineAllocator<3>> Outside;
+                    for (int32 Edge = 0; Edge < 3 && Remainder.Num() >= 3; ++Edge)
+                    {
+                        const FVector A = Clip.Corners[Edge];
+                        const FVector B = Clip.Corners[(Edge+1)%3];
+                        FPolygon Inside, Beyond;
+                        FVector Previous = Remainder.Last();
+                        double LastDistance = SignedArea(A,B,Previous);
+                        for (const FVector& Current : Remainder)
+                        {
+                            const double Distance = SignedArea(A,B,Current);
+                            if ((LastDistance >= 0) != (Distance >= 0))
+                            {
+                                const FVector Intersection = FMath::Lerp(Previous,Current,
+                                    LastDistance / (LastDistance - Distance));
+                                Inside.Add(Intersection);
+                                Beyond.Add(Intersection);
+                            }
+                            (Distance >= 0 ? Inside : Beyond).Add(Current);
+                            Previous = Current;
+                            LastDistance = Distance;
+                        }
+                        if (Beyond.Num() >= 3)
+                        {
+                            Outside.Add(MoveTemp(Beyond));
+                        }
+                        Remainder = MoveTemp(Inside);
+                    }
+                    if (Remainder.Num() < 3)
+                    {
+                        Kept.Add(Piece);
+                    }
+                    else
+                    {
+                        Kept.Append(MoveTemp(Outside));
+                    }
+                }
+                Fragments = MoveTemp(Kept);
+            }
+
+            for (const FPolygon& Piece : Fragments)
+            {
+                const int32 Base = Visible.Points.Num();
+                Visible.Points.Append(Piece);
+                for (int32 Corner = 2; Corner < Piece.Num(); ++Corner)
+                {
+                    if (FMath::Abs(SignedArea(Piece[0],Piece[Corner-1],Piece[Corner])) > .025)
+                    {
+                        Visible.Triangles.Append({Base,Base+Corner-1,Base+Corner});
+                    }
+                }
+            }
+        }
+        return Visible;
+    }
+
+    void Section(UProceduralMeshComponent* Mesh, int32 Index, const TArray<FLinearColor>& Colors = {}) const
     {
         TArray<FVector2D> UVs;
         UVs.Reserve(Points.Num());
@@ -56,7 +168,7 @@ struct FGroundSurface
         }
         TArray<FVector> Normals;
         Normals.Init(FVector::UpVector, Points.Num());
-        Mesh->CreateMeshSection_LinearColor(Index, Points, Triangles, Normals, UVs, {}, {}, false);
+        Mesh->CreateMeshSection_LinearColor(Index, Points, Triangles, Normals, UVs, Colors, {}, false);
     }
 };
 
@@ -74,22 +186,27 @@ UMaterialInstanceDynamic* TintMaterial(UMaterialInterface* Base, UObject* Owner,
 
 void AOutdoorParkMode::FanPalm(FVector Ground, double Scale, double Yaw)
 {
-    if (!ParkPalms)
+    const FIntPoint Site(FMath::RoundToInt(Ground.X),FMath::RoundToInt(Ground.Y));
+    const int32 Variant = (GetTypeHash(Site) >> 4) % UE_ARRAY_COUNT(ParkPalms);
+    auto& Batch = ParkPalms[Variant];
+    if (!Batch)
     {
-        auto* Mesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/RealScenery/Palms/FanPalm/StaticMeshes/FanPalm"));
+        const TCHAR* Path = Variant == 0 ? TEXT("/Game/RealScenery/Palms/LayeredFanPalm1")
+            : TEXT("/Game/RealScenery/Palms/LayeredFanPalm2");
+        auto* Mesh = LoadObject<UStaticMesh>(nullptr,Path);
         if (!ensure(Mesh))
         {
             return;
         }
-        ParkPalms = NewObject<UInstancedStaticMeshComponent>(this);
-        ParkPalms->SetupAttachment(ParkRoot);
-        ParkPalms->SetStaticMesh(Mesh);
-        ParkPalms->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-        ParkPalms->SetCanEverAffectNavigation(false);
-        ParkPalms->SetCullDistances(12900, 16900);
-        ParkPalms->RegisterComponent();
+        Batch = NewObject<UInstancedStaticMeshComponent>(this);
+        Batch->SetupAttachment(ParkRoot);
+        Batch->SetStaticMesh(Mesh);
+        Batch->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Batch->SetCanEverAffectNavigation(false);
+        Batch->SetCullDistances(12900,16900);
+        Batch->RegisterComponent();
     }
-    ParkPalms->AddInstance(FTransform(FRotator(0, Yaw, 0), Ground, FVector(Scale)));
+    Batch->AddInstance(FTransform(FRotator(0,Yaw,0),Ground,FVector(Scale)));
 }
 
 void AOutdoorParkMode::GardenBed(FVector Center, FVector2D Radius, FRotator Facing, int32 Seed, bool bPalm)
@@ -267,16 +384,37 @@ void AOutdoorParkMode::BuildEntryAvenue()
         const double T = Step / 72.0;
         Axis.Emplace(FMath::Lerp(AvenueStart, AvenueEnd, T), -175 * FMath::Sin(UE_DOUBLE_TWO_PI * T), 0);
     }
-    FGroundSurface Course, Verge;
+    FGroundSurface Course, Verge, BorderInlay;
     Course.Strip(Axis,-642,642,19);
     RegisterParkFootpath(Axis, 607);
     Course.Section(Avenue,0);
     Verge.Strip(Axis,-687,-642,19.4);
     Verge.Strip(Axis,642,687,19.4);
     Verge.Section(Avenue,1);
+    BorderInlay.Strip(Axis,-482,-468,19.4);
+    BorderInlay.Strip(Axis,468,482,19.4);
+    BorderInlay.Section(Avenue,2);
     Avenue->SetMaterial(0, PavingSurface);
     Avenue->SetMaterial(1, TintMaterial(ConcreteSurface, Avenue, FLinearColor(.59f,.39f,.24f)));
+    Avenue->SetMaterial(2,TintMaterial(ConcreteSurface,Avenue,FLinearColor(.65f,.57f,.43f)));
     Avenue->RegisterComponent();
+
+    for (double X : {-14760.0,-10460.0,-7180.0})
+    {
+        const double Mile = (X-AvenueStart)/(AvenueEnd-AvenueStart);
+        const double Y = -175*FMath::Sin(UE_DOUBLE_TWO_PI*Mile);
+        const FRotator Facing(0,FMath::RadiansToDegrees(FMath::Atan2(-175*UE_DOUBLE_TWO_PI
+            *FMath::Cos(UE_DOUBLE_TWO_PI*Mile),AvenueEnd-AvenueStart)),0);
+        for (double Side : {-1.0,1.0})
+        {
+            const FVector Layby = FVector(X,Y,20)+Facing.RotateVector(FVector(0,Side*532,0));
+            Box(EColor::Concrete,Layby,{331,194,2},Facing);
+            for (double Offset : {-127.0,127.0})
+            {
+                Box(EColor::Brick,Layby+Facing.RotateVector(FVector(Offset,0,1.2)),{11,190,1.8},Facing);
+            }
+        }
+    }
 
     BuildParkFrontage({-14750,1560,0},{-14750,467,0},FRotator(0,90,0),1);
     BuildParkFrontage({-10450,-1550,0},{-10450,-542,0},FRotator(0,-90,0),2);
@@ -423,6 +561,226 @@ void AOutdoorParkMode::BuildCoasterPromenade()
     }
 }
 
+namespace
+{
+struct FFernBed
+{
+    TArray<FVector> Leaves, Normals;
+    TArray<int32> LeafTriangles;
+    TArray<FLinearColor> LeafColors;
+    int32 Count = 0;
+
+    void Add(FVector Foot, double Size, FRandomStream& Plants,
+        FLinearColor Tint = FLinearColor(.080f,.205f,.043f,.52f))
+    {
+        ++Count;
+        const double Phase = Plants.FRandRange(0,UE_TWO_PI);
+        const FLinearColor Green = Tint*Plants.FRandRange(.68f,1.22f);
+        for (int32 Frond = 0; Frond < 7; ++Frond)
+        {
+            const FVector Out = Bearing(Phase+Frond*2.399963+Plants.FRandRange(-.24,.24));
+            const FVector Across(-Out.Y,Out.X,0);
+            const double Length = Size*Plants.FRandRange(.69,1.14);
+            const double Rise = Length*Plants.FRandRange(.25,.64);
+            for (int32 Pair = 0; Pair < 7; ++Pair)
+            {
+                const double T = .16+Pair*.121;
+                const FVector Stem = Foot+Out*(Length*T)
+                    + FVector(0,0,Rise*(FMath::Sin(T*2.7)+.41*T));
+                const double Span = Length*(.285*FMath::Sin((T+.05)*UE_PI)+.026);
+                for (double Side : {-1.0,1.0})
+                {
+                    const FVector Rib = Stem+Out*(Span*.38)+Across*(Side*Span*.51)+FVector(0,0,Span*.07);
+                    const FVector Tip = Stem+Out*(Span*.77)+Across*(Side*Span)-FVector(0,0,Span*.13);
+                    const double Width = Span*.24;
+                    const int32 Base = Leaves.Num();
+                    Leaves.Append({Stem-Out*Width,Rib+Out*Width,Tip,Rib-Out*Width});
+                    const FVector Normal = (FVector::UpVector+Out*.33+Across*(Side*.22)).GetSafeNormal();
+                    Normals.Append({Normal,Normal,Normal,Normal});
+                    LeafColors.Append({Green*.63,Green,Green*.84,Green*.79});
+                    if (Side < 0)
+                    {
+                        LeafTriangles.Append({Base,Base+1,Base+2,Base,Base+2,Base+3});
+                    }
+                    else
+                    {
+                        LeafTriangles.Append({Base,Base+2,Base+1,Base,Base+3,Base+2});
+                    }
+                }
+            }
+        }
+    }
+
+    void SetSection(UProceduralMeshComponent* Mesh, int32 Index) const
+    {
+        if (auto* Finish = LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/RealScenery/Palms/M_ParkPalmFronds")))
+        {
+            Mesh->CreateMeshSection_LinearColor(Index,Leaves,LeafTriangles,Normals,{},LeafColors,{},false);
+            Mesh->SetMaterial(Index,Finish);
+        }
+    }
+};
+
+}
+
+void AOutdoorParkMode::BuildCoasterPlanting(TArray<FTransform>& InteriorTrees)
+{
+    struct FPlantingBed
+    {
+        FVector Start, Bend, End;
+        double HalfWidth;
+        bool bCanopy;
+    };
+    const FPlantingBed Beds[] = {
+        {{10480,17100,0},{7150,16400,0},{3920,15960,0},655,true},
+        {{3120,15730,0},{500,16550,0},{-2310,15420,0},475,true},
+        {{5890,15190,0},{4740,15260,0},{2930,14810,0},305,true},
+        {{3740,18950,0},{1100,19090,0},{-2050,18590,0},340,true},
+        {{-1000,14870,0},{-3400,14840,0},{-5740,13620,0},480,true},
+        {{7640,13210,0},{5330,13050,0},{3190,13520,0},454,true},
+        {{1690,13280,0},{-270,13460,0},{-3080,13700,0},354,true},
+        {{-2850,12740,0},{-1560,12690,0},{-520,12970,0},315,false},
+        {{-4400,12390,0},{-3520,12110,0},{-3270,11400,0},322,true},
+        {{-4850,11400,0},{-3810,10700,0},{-1870,11050,0},332,true},
+        {{690,6350,0},{3390,5590,0},{5830,6200,0},520,true},
+        {{400,7590,0},{1160,7690,0},{1990,7550,0},168,false},
+        {{5050,7590,0},{5850,7370,0},{7480,7970,0},226,false},
+        {{1270,11590,0},{2890,11500,0},{4530,11980,0},590,true},
+        {{5630,11700,0},{7190,12230,0},{9560,11850,0},630,true},
+        {{7430,9980,0},{8980,9570,0},{10720,9950,0},495,true},
+        {{9860,11850,0},{10760,11930,0},{11790,11680,0},335,false},
+    };
+    // Planar setbacks leave room for the largest support feet and the lift walkway.
+    const auto ClearWidth = [this](FVector Root, double RailSetback)
+    {
+        Root.Z = 0;
+        double Width = TNumericLimits<double>::Max();
+        const auto Along = [&](FVector A, FVector B, double Setback)
+        {
+            A.Z = B.Z = 0;
+            Width = FMath::Min(Width,FVector::Dist2D(Root,FMath::ClosestPointOnSegment(Root,A,B))-Setback);
+        };
+        for (const FParkFootpath& Path : ParkFootpaths)
+        {
+            Along(Path.Start,Path.End,Path.HalfWidth+65);
+        }
+        for (const TArray<FVector>* Course : {&CoasterPath,&FlumeCruise,&FlumeTurn,&FlumeReturn})
+        {
+            const double Setback = Course == &CoasterPath ? RailSetback : 270;
+            for (int32 Point = 1; Point < Course->Num(); ++Point)
+            {
+                Along((*Course)[Point-1],(*Course)[Point],Setback);
+            }
+        }
+        // Use an ellipse wider than the promenade lagoon's irregular shoreline.
+        const FVector2D Lake((Root.X-4650)/2630,(Root.Y-9470)/1190);
+        return FMath::Min(Width,(Lake.Size()-1)*1190);
+    };
+
+    FGroundSurface Mulch;
+    TArray<FLinearColor> MulchColors;
+    FFernBed Ferns;
+    FRandomStream Plants(91407);
+    int32 Shrubs = 0, Trees = 0;
+
+    constexpr double SoilLevel = 12.6;
+    for (const FPlantingBed& Bed : Beds)
+    {
+        const int32 Sections = FMath::CeilToInt((FVector::Dist2D(Bed.Start,Bed.Bend)
+            +FVector::Dist2D(Bed.Bend,Bed.End))/132);
+        int32 Prior = INDEX_NONE;
+        for (int32 Index = 0; Index <= Sections; ++Index)
+        {
+            const double T = double(Index)/Sections;
+            const FVector A = FMath::Lerp(Bed.Start,Bed.Bend,T);
+            const FVector B = FMath::Lerp(Bed.Bend,Bed.End,T);
+            const FVector Root = FMath::Lerp(A,B,T);
+            const FVector Side = FVector::CrossProduct(FVector::UpVector,(B-A).GetSafeNormal2D());
+            const double Taper = .10+.90*FMath::Sin(T*UE_PI);
+            const double Width = FMath::Min(ClearWidth(Root,407)-66,
+                Bed.HalfWidth*Taper*(.89+.11*FMath::Cos(Index*.83)));
+            if (Width < 45)
+            {
+                Prior = INDEX_NONE;
+                continue;
+            }
+            const FVector Level(0,0,SoilLevel);
+            const int32 Edge = Mulch.Points.Num();
+            constexpr double Profile[] = {-1.,-.68,0.,.54,.83};
+            const FLinearColor Grass(.115f,.161f,.052f,1);
+            const FLinearColor Humus(.061f,.061f,.025f,1);
+            const double Shade = .78+.22*FMath::Square(FMath::Sin(Index*1.83));
+            for (int32 Row = 0; Row < UE_ARRAY_COUNT(Profile); ++Row)
+            {
+                Mulch.Points.Add(Root+Side*(Width*Profile[Row])+Level);
+                const double Feather = FMath::SmoothStep(.48,.82,FMath::Abs(Profile[Row]));
+                MulchColors.Add(FMath::Lerp(Humus*Shade,Grass,Feather));
+                if (Prior != INDEX_NONE && Row > 0)
+                {
+                    Mulch.Triangles.Append({Prior+Row-1,Prior+Row,Edge+Row,
+                        Prior+Row-1,Edge+Row,Edge+Row-1});
+                }
+            }
+            Prior = Edge;
+
+            // Plant in loose groups, leaving open turf near the rails and at the bed ends.
+            const double Cluster = FMath::Square(FMath::Sin(Index*.69+Bed.HalfWidth*.017));
+            const int32 Count = Width > 225 && Cluster > .55 ? 2 : Index % 2 == 0 ? 1 : 0;
+            for (int32 Plant = 0; Plant < Count; ++Plant)
+            {
+                const FVector Foot = Root+Side*(Width*Plants.FRandRange(-.67,.61));
+                const double Size = Plants.FRandRange(49.,111.);
+                if (ClearWidth(Foot,407) > Size+32)
+                {
+                    Ferns.Add(Foot+Level,Size,Plants);
+                }
+            }
+            if (Index % 2 == 1 && Width > 125 && Cluster > .18)
+            {
+                const FVector Foot = Root+Side*(Width*Plants.FRandRange(-.52,.38));
+                const double Height = Plants.FRandRange(82.,157.);
+                if (ClearWidth(Foot,407) > Height+48)
+                {
+                    Shrub(Foot+Level,Height);
+                    ++Shrubs;
+                }
+            }
+            if (Bed.bCanopy && Index % 5 == 3 && Width > 235)
+            {
+                const double Scale = Plants.FRandRange(.76,1.47);
+                const FVector Foot = Root+Side*(Width*Plants.FRandRange(-.36,.40));
+                if (ClearWidth(Foot,470) > Scale*260+65 && !InteriorTrees.ContainsByPredicate(
+                    [&](const FTransform& Other)
+                    {
+                        return FVector::DistSquared2D(Other.GetLocation(),Foot) < FMath::Square(360.0+45.0*Scale);
+                    }))
+                {
+                    InteriorTrees.Emplace(FRotator(0,Plants.FRandRange(-180,180),0),Foot+Level,FVector(Scale));
+                    ++Trees;
+                }
+            }
+        }
+    }
+
+    auto* Planting = NewObject<UProceduralMeshComponent>(this);
+    Planting->SetupAttachment(ParkRoot);
+    Planting->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Planting->SetCanEverAffectNavigation(false);
+    Planting->SetCastShadow(false);
+    if (auto* Finish = LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/RealScenery/Foliage/M_WoodlandCanopy")))
+    {
+        TArray<FVector> SoilNormals;
+        SoilNormals.Init(FVector::UpVector,Mulch.Points.Num());
+        Planting->CreateMeshSection_LinearColor(0,Mulch.Points,Mulch.Triangles,
+            SoilNormals,{},MulchColors,{},false);
+        Planting->SetMaterial(0,Finish);
+    }
+    Ferns.SetSection(Planting,1);
+    Planting->RegisterComponent();
+    UE_LOG(LogTemp,Display,TEXT("CHILDLIKE COASTER PLANTING %d ferns, %d shrubs, %d trees, %d triangles"),
+        Ferns.Count,Shrubs,Trees,(Ferns.LeafTriangles.Num()+Mulch.Triangles.Num())/3);
+}
+
 void AOutdoorParkMode::BuildWoodlandTrail()
 {
     const auto& Axis = OutdoorParkLayout::WoodlandTrail;
@@ -537,14 +895,7 @@ void AOutdoorParkMode::BuildFamilyPromenade()
 
 void AOutdoorParkMode::BuildParkWalkways(TConstArrayView<FVector> Centers)
 {
-    FGroundSurface Paving, Granite;
-    constexpr int32 PlazaSegments = 96;
-    Paving.Points.Emplace(0,0,33);
-    for (int32 Segment = 0; Segment < PlazaSegments; ++Segment)
-    {
-        Paving.Points.Add(Bearing(Segment*UE_DOUBLE_TWO_PI/PlazaSegments)*1710+FVector(0,0,33));
-        Paving.Triangles.Append({0,(Segment+1)%PlazaSegments+1,Segment+1});
-    }
+    FGroundSurface Paving, Granite, Gravel;
     TArray<FVector> Ring;
     constexpr int32 ArcSteps = 104;
     for (int32 Step = 0; Step <= ArcSteps; ++Step)
@@ -556,18 +907,56 @@ void AOutdoorParkMode::BuildParkWalkways(TConstArrayView<FVector> Centers)
     RegisterParkFootpath(Ring, RingWidth*.5 - 30);
     Granite.Strip(Ring, -RingWidth*.5-28, -RingWidth*.5, 16.4);
     Granite.Strip(Ring, RingWidth*.5, RingWidth*.5+28, 16.4);
+    Gravel.Strip(Ring,-RingWidth*.5-67,-RingWidth*.5-25,13.3);
+    Gravel.Strip(Ring,RingWidth*.5+25,RingWidth*.5+67,13.3);
 
-    const double LandingLengths[] = {420, 1060, 350, 340, 670, 794, 560, 940, 600};
+    const auto PlaceDirection = [&](FVector Post, const FRotator& Facing,const TCHAR* Name, bool bForward, int32 ArrowSide)
+    {
+        const FVector Panel = Post+FVector(0,0,183);
+        auto* Label = Sign(Panel-Facing.RotateVector(FVector(0,ArrowSide*16,0)),Name,Facing,1.04);
+        Label->SetWorldSize(26);
+        const auto Mark = [&](double Y,double Z) { return Panel+Facing.RotateVector(FVector(15,Y,Z)); };
+        if (bForward)
+        {
+            const FVector Tip = Mark(ArrowSide*64,12);
+            Tube(EColor::Gold,Mark(ArrowSide*64,-11),Tip,3.8);
+            for (double Offset : {-8.,8.})
+            {
+                Tube(EColor::Gold,Tip,Mark(ArrowSide*64+Offset,4),3.8);
+            }
+        }
+        else
+        {
+            const FVector Tip = Mark(ArrowSide*68,0);
+            Tube(EColor::Gold,Mark(ArrowSide*45,0),Tip,3.8);
+            for (double Offset : {-8.,8.})
+            {
+                Tube(EColor::Gold,Tip,Mark(ArrowSide*58,Offset),3.8);
+            }
+        }
+    };
+    const auto AddPost = [&](FVector Foot)
+    {
+        RoundedBox(EColor::Concrete,Foot+FVector(0,0,27),{46,46,35});
+        Tube(EColor::Teal,Foot+FVector(0,0,40),Foot+FVector(0,0,191),13);
+        Disk(EColor::Gold,Foot+FVector(0,0,194),8,7);
+    };
+
+    const double LandingLengths[] = {420, 1060, 350, 340, 670, 794, 560, 212, 185};
     TArray<double> SpokeAngles;
     for (int32 Index = 0; Index < Centers.Num(); ++Index)
     {
         const FVector Along = Centers[Index].GetSafeNormal2D();
         SpokeAngles.Add(FMath::Atan2(Along.Y, Along.X));
         const FView& View = Views[Index + 1];
-        // The wheel's public approach meets the forecourt before the station camera.
+        // The wheel and ship spokes meet their public approaches before the station cameras.
         const FVector Eye = Index == 1 ? Centers[Index] + FVector(-3480,-520,0)
-            : FVector(View.Eye.X, View.Eye.Y, 0);
-        const FVector TowardRide = Index == 1 ? (Centers[Index] - Eye).GetSafeNormal2D()
+            : Index == 6 ? OutdoorParkLayout::ThrillAvenue[11]
+            : Index == 7 ? OutdoorParkLayout::GiantPendulumQueue[0]
+            : Index == 8 ? OutdoorParkLayout::DropTowerWalkup[0] : FVector(View.Eye.X, View.Eye.Y, 0);
+        const FVector TowardRide = (Index == 1 || Index == 6) ? (Centers[Index] - Eye).GetSafeNormal2D()
+            : Index == 7 ? (OutdoorParkLayout::GiantPendulumQueue[1]-Eye).GetSafeNormal2D()
+            : Index == 8 ? (OutdoorParkLayout::DropTowerWalkup[1]-Eye).GetSafeNormal2D()
             : (View.LookAt - View.Eye).GetSafeNormal2D();
         const FVector Start = Along * 2040;
         const FVector Join = Along * (RingRadius - 330);
@@ -584,7 +973,24 @@ void AOutdoorParkMode::BuildParkWalkways(TConstArrayView<FVector> Centers)
         RegisterParkFootpath(Path, RampWidth*.5 - 30);
         Granite.Strip(Path, -RampWidth*.5-19, -RampWidth*.5, 17.5);
         Granite.Strip(Path, RampWidth*.5, RampWidth*.5+19, 17.5);
+        // Blend the stone shoulder into a narrow gravel strip on the inner approaches.
+        int32 InnerEnd = 2;
+        while (InnerEnd < Path.Num() && Path[InnerEnd].Size2D() < RingRadius + 180)
+        {
+            ++InnerEnd;
+        }
+        const auto Approach = MakeArrayView(Path.GetData(),InnerEnd);
+        Gravel.Strip(Approach,-RampWidth*.5-57,-RampWidth*.5-17,14);
+        Gravel.Strip(Approach,RampWidth*.5+17,RampWidth*.5+57,14);
         const FVector Tangent = FVector::CrossProduct(FVector::UpVector, Along);
+        const TCHAR* Name = OutdoorParkLayout::RideNames[Index];
+        const FVector PlazaPost = Along*2250 + Tangent*327;
+        AddPost(PlazaPost);
+        PlaceDirection(PlazaPost,(-Along).Rotation(),Name,true,1);
+        const FVector RingPost = Along*(RingRadius-440) + Tangent*353;
+        AddPost(RingPost);
+        PlaceDirection(RingPost+Tangent*7,Tangent.Rotation(),Name,false,-1);
+        PlaceDirection(RingPost-Tangent*7,(-Tangent).Rotation(),Name,false,1);
         const double GardenSide = Index % 2 ? -1.0 : 1.0;
         const FVector GardenCenter = Along * (4640 + (Index % 3)*300) + Tangent * (GardenSide*610);
         GardenBed(GardenCenter + FVector(0,0,9), {469,210}, Along.Rotation(), 636 + Index, Index % 3 == 0);
@@ -598,6 +1004,32 @@ void AOutdoorParkMode::BuildParkWalkways(TConstArrayView<FVector> Centers)
             const FVector Garden = Eye + TowardRide * 345 + Across * Sign * 476;
             GardenBed(Garden + FVector(0,0,9), {275,111}, TowardRide.Rotation(), 171 + Index, false);
         }
+    }
+    const TConstArrayView<FVector> PendulumQueue = OutdoorParkLayout::GiantPendulumQueue;
+    Paving.Strip(PendulumQueue,-115,115,20.25);
+    Granite.Strip(PendulumQueue,-123,-115,21);
+    Granite.Strip(PendulumQueue,115,123,21);
+    RegisterParkFootpath(PendulumQueue,93);
+    Paving.Strip(OutdoorParkLayout::DropTowerWalkup,-157,157,20.2);
+    Granite.Strip(OutdoorParkLayout::DropTowerWalkup,-169,-157,20.6);
+    Granite.Strip(OutdoorParkLayout::DropTowerWalkup,157,169,20.6);
+    RegisterParkFootpath(OutdoorParkLayout::DropTowerWalkup,132);
+    const auto& GardenLink = OutdoorParkLayout::EastGardenLink;
+    Paving.Strip(GardenLink,-157,157,18.8);
+    Granite.Strip(GardenLink,-177,-157,19.2);
+    Granite.Strip(GardenLink,157,177,19.2);
+    RegisterParkFootpath(GardenLink,131);
+    for (int32 Index : {2,4,6})
+    {
+        const FVector Along = (GardenLink[Index+1]-GardenLink[Index-1]).GetSafeNormal2D();
+        const FVector Across = FVector::CrossProduct(FVector::UpVector,Along);
+        const FVector Rest = GardenLink[Index]+Across*209;
+        const FVector Pad[] = {Rest-Along*205,Rest+Along*205};
+        Paving.Strip(Pad,-70,93,19.1);
+        RegisterParkFootpath(Pad,85);
+        PlaceSceneryProp(ParkRoot,BenchMesh,Rest+Across*43+FVector(0,0,19.1),(-Across).Rotation().Yaw,1);
+        PlaceSceneryProp(ParkRoot,LampMesh,Rest+Along*161+Across*58+FVector(0,0,19.1),Along.Rotation().Yaw,.88);
+        GardenBed(GardenLink[Index]-Across*391+FVector(0,0,9),{338,149},Along.Rotation(),9170+Index,Index == 2);
     }
     BuildCoasterPromenade();
     BuildWoodlandTrail();
@@ -626,6 +1058,93 @@ void AOutdoorParkMode::BuildParkWalkways(TConstArrayView<FVector> Centers)
     };
     BuildOuterAvenue(OutdoorParkLayout::GardenAvenue,TEXT("飞椅"));
     BuildOuterAvenue(OutdoorParkLayout::ThrillAvenue,TEXT("海盗船"));
+    using namespace OutdoorParkLayout;
+    Paving.Strip(FlightChairWalkup,-163,163,19.8);
+    Granite.Strip(FlightChairWalkup,-183,-163,20.4);
+    Granite.Strip(FlightChairWalkup,163,183,20.4);
+    RegisterParkFootpath(FlightChairWalkup,141);
+    Paving.Strip(FlightChairGardenLoop,-124,124,19.6);
+    Granite.Strip(FlightChairGardenLoop,-143,-124,20.2);
+    Granite.Strip(FlightChairGardenLoop,124,143,20.2);
+    Paving.Strip(FlightChairShelterPath,-102,102,19.9);
+    RegisterParkFootpath(FlightChairGardenLoop,106);
+    RegisterParkFootpath(FlightChairShelterPath,78);
+
+    GardenBed(FlightChairCenter+FVector(-2000,-1070,8),{245,181},FRotator(0,-19,0),4303,true);
+    GardenBed(FlightChairCenter+FVector(-2060,-1895,8),{383,146},FRotator(0,-4,0),4333,false);
+    GardenBed(FlightChairCenter+FVector(-1120,-1600,8),{254,131},FRotator(0,28,0),4357,false);
+    const FVector ShelterPost = FlightChairGardenLoop[5]+FVector(-151,-59,9);
+    Tube(EColor::Teal,ShelterPost,ShelterPost+FVector(0,0,197),9);
+    Sign(ShelterPost+FVector(0,0,199),TEXT("休息区"),FRotator(0,148,0),.76);
+    PlaceSceneryProp(ParkRoot,LampMesh,FlightChairGardenLoop[2]+FVector(-141,-151,9),32,1);
+    constexpr double PromenadeHalfWidth = 225;
+    Paving.Strip(ThrillPromenade,-PromenadeHalfWidth,PromenadeHalfWidth,19.4);
+    Granite.Strip(ThrillPromenade,-247,-PromenadeHalfWidth,20.3);
+    Granite.Strip(ThrillPromenade,PromenadeHalfWidth,247,20.3);
+    RegisterParkFootpath(ThrillPromenade,PromenadeHalfWidth-26);
+    Paving.Strip(PirateWalkup,-127,127,20.1);
+    RegisterParkFootpath(PirateWalkup,103);
+    Paving.Strip(PirateExitPath,-105,105,19.8);
+    Granite.Strip(PirateExitPath,-119,-105,20.2);
+    Granite.Strip(PirateExitPath,105,119,20.2);
+    RegisterParkFootpath(PirateExitPath,86);
+
+    const FRotator DeckHeading = ThrillOverlookAlong.Rotation();
+    const FRotator TowardPath = (-ThrillOverlookNormal).Rotation();
+    Paving.Strip(ThrillOverlookPath,-150,150,19.8);
+    RegisterParkFootpath(ThrillOverlookPath,121);
+    RoundedBox(EColor::Concrete,ThrillOverlookCenter+FVector(0,0,12),{922,495,25},DeckHeading);
+    Box(EColor::Paving,ThrillOverlookCenter+FVector(0,0,25),{902,475,4},DeckHeading);
+    RestShelter(ThrillOverlookCenter+ThrillOverlookNormal*62+FVector(0,0,19),DeckHeading);
+    const FVector DeckRail = ThrillOverlookCenter+ThrillOverlookNormal*242;
+    Fence(DeckRail-ThrillOverlookAlong*460+FVector(0,0,27),DeckRail+ThrillOverlookAlong*460+FVector(0,0,27),96);
+    GardenBed(DeckRail+ThrillOverlookNormal*379+FVector(0,0,9),{523,201},DeckHeading,4117,true);
+
+    for (int32 Index = 1; Index < UE_ARRAY_COUNT(ThrillPromenade)-1; ++Index)
+    {
+        if (Index >= 5 && Index <= 7)
+        {
+            continue;
+        }
+        const FVector Point = ThrillPromenade[Index];
+        const FVector Direction = (ThrillPromenade[Index+1]-ThrillPromenade[Index-1]).GetSafeNormal2D();
+        const FVector Cross = FVector::CrossProduct(Direction,FVector::UpVector);
+        // At the ship exit junction, the planted island and lamp stay on the far shoulder.
+        const double Side = Index != 2 && Index%2 == 0 ? 1 : -1;
+        const FVector Island = Point + Cross*Side*626;
+        GardenBed(Island+FVector(0,0,9),{430,207},Direction.Rotation(),4120+Index,true);
+        const double LampSide = Index == 2 ? Side : -Side;
+        PlaceSceneryProp(ParkRoot,LampMesh,Point+Cross*LampSide*310+FVector(0,0,9),Direction.Rotation().Yaw,1.0);
+        for (int32 TreeIndex = 0; TreeIndex < 3; ++TreeIndex)
+        {
+            const FVector Base = Island+Cross*Side*(580+TreeIndex*132)+Direction*(-265+TreeIndex*243);
+            Tree(Base,1.08+(TreeIndex%2)*.34,TreeIndex == 2);
+            Shrub(Base+Direction*113-Cross*Side*211,108+TreeIndex*18);
+        }
+    }
+    // Low beds frame the view; keep the central sightline to the moving gondola open.
+    GardenBed({9690,-6940,9},{508,193},FRotator(0,14,0),4213,false);
+    GardenBed({10160,-5630,9},{571,178},FRotator(0,41,0),4229,false);
+    GardenBed({9880,-5095,9},{324,183},FRotator(0,16,0),4241,true);
+    Shrub({10360,-6630,9},127);
+    Shrub({10270,-6730,9},97);
+    Shrub({9760,-5480,9},115);
+
+    const FVector DeckPost = ThrillOverlookCenter-ThrillOverlookAlong*358-ThrillOverlookNormal*149;
+    Tube(EColor::Teal,DeckPost+FVector(0,0,22),DeckPost+FVector(0,0,223),11);
+    Sign(DeckPost+FVector(0,0,223),TEXT("观景台"),TowardPath,1.01);
+    for (int32 End : {1,int32(UE_ARRAY_COUNT(ThrillPromenade))-2})
+    {
+        const int32 FacingSign = End == 1 ? -1 : 1;
+        const FVector Direction = (ThrillPromenade[End+1]-ThrillPromenade[End-1]).GetSafeNormal2D();
+        const FVector Shoulder = FVector::CrossProduct(Direction,FVector::UpVector)*270;
+        const FVector Post = ThrillPromenade[End]+Shoulder;
+        RoundedBox(EColor::Concrete,Post+FVector(0,0,40),{48,48,48});
+        Tube(EColor::Steel,Post+FVector(0,0,58),Post+FVector(0,0,233),11);
+        Sign(Post+FVector(0,0,220),End == 1 ? TEXT("大摆锤方向") : TEXT("海盗船方向"),
+            (Direction*FacingSign).Rotation(),1.03);
+    }
+
     SpokeAngles.Add(-UE_PI);
     SpokeAngles.Sort();
     for (int32 Index = 0; Index < SpokeAngles.Num(); ++Index)
@@ -659,7 +1178,7 @@ void AOutdoorParkMode::BuildParkWalkways(TConstArrayView<FVector> Centers)
     Granite.Strip(CourtLink,175,197,18.2);
     GardenBed({6800,2700,9}, {430,253}, FRotator(0,36,0), 881, true);
     GardenBed({7330,1940,9}, {498,173}, FRotator(0,8,0), 887, false);
-    GardenBed({8130,2350,9}, {586,225}, FRotator(0,47,0), 913, true);
+    GardenBed({8040,1810,9}, {440,195}, FRotator(0,47,0), 913, true);
     RestShelter({7560,2790,9}, FRotator(0,189,0));
     PlaceSceneryProp(ParkRoot, LampMesh, {7020,2190,9}, 70, .87f);
     BuildParkFrontage({8230,3240,0},{7800,2550,0},FRotator(0,69,0),3);
@@ -669,7 +1188,8 @@ void AOutdoorParkMode::BuildParkWalkways(TConstArrayView<FVector> Centers)
     Walkways->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     Walkways->SetCastShadow(false);
     Paving.Section(Walkways,0);
-    Granite.Section(Walkways,1);
+    Granite.OutsidePaving(Paving).Section(Walkways,1);
+    Gravel.OutsidePaving(Paving).Section(Walkways,2);
     if (auto* Pavement = TintMaterial(PavingSurface, Walkways, FLinearColor(.96f,.93f,.86f)))
     {
         Walkways->SetMaterial(0, Pavement);
@@ -678,7 +1198,521 @@ void AOutdoorParkMode::BuildParkWalkways(TConstArrayView<FVector> Centers)
     {
         Walkways->SetMaterial(1, Curb);
     }
+    Walkways->SetMaterial(2,TintMaterial(ConcreteSurface,Walkways,FLinearColor(.37f,.28f,.19f)));
     Walkways->RegisterComponent();
+    BuildCentralPlaza(SpokeAngles);
+    BuildEastLake();
+}
+
+void AOutdoorParkMode::BuildCentralPlaza(TConstArrayView<double> ApproachAngles)
+{
+    using OutdoorParkLayout::PlazaPavingHeight;
+    constexpr double Inner = 635;
+    constexpr double Outer = 2070;
+    constexpr int32 Slices = 192;
+    const auto Elevation = [](double Radius)
+    {
+        return FMath::Lerp(PlazaPavingHeight,20.2,FMath::Clamp((Radius-715)/(Outer-715),0.0,1.0));
+    };
+    const auto At = [](double Radius,double Angle,double Height)
+    {
+        return Bearing(Angle)*Radius+FVector(0,0,Height);
+    };
+    const auto IsAtApproach = [&](double Angle,double Radius,double Margin)
+    {
+        for (const double Axis : ApproachAngles)
+        {
+            const double Offset = FMath::FindDeltaAngleRadians(Axis,Angle);
+            const double HalfWidth = FMath::IsNearlyEqual(Axis,-UE_DOUBLE_PI) ? 670 : RampWidth*.5;
+            if (FMath::Abs(Offset) < UE_DOUBLE_HALF_PI && FMath::Abs(FMath::Sin(Offset))*Radius < HalfWidth+Margin)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto AddSector = [&](FGroundSurface& Surface,double Angle,double Next,double Start,double End,
+        double StartZ,double EndZ)
+    {
+        const int32 Base = Surface.Points.Num();
+        Surface.Points.Append({At(Start,Angle,StartZ),At(Start,Next,StartZ),
+            At(End,Next,EndZ),At(End,Angle,EndZ)});
+        Surface.Triangles.Append({Base,Base+1,Base+2,Base,Base+2,Base+3});
+    };
+
+    FGroundSurface Stone, Edging, Gravel;
+    for (int32 Slice = 0; Slice < Slices; ++Slice)
+    {
+        const double A = Slice*UE_DOUBLE_TWO_PI/Slices;
+        const double B = (Slice+1)*UE_DOUBLE_TWO_PI/Slices;
+        AddSector(Stone,A,B,Inner,715,PlazaPavingHeight,PlazaPavingHeight);
+        AddSector(Stone,A,B,715,Outer,PlazaPavingHeight,Elevation(Outer));
+        if (!IsAtApproach((A+B)*.5,Outer,30))
+        {
+            AddSector(Edging,A+.00035,B-.00035,Outer-18,Outer+6,Elevation(Outer-18)+.42,20.35);
+            AddSector(Edging,A+.00035,B-.00035,Outer+6,Outer+7,20.35,13.0);
+            AddSector(Gravel,A,B,Outer+7,Outer+49,13.0,10.2);
+        }
+    }
+
+    auto* Plaza = NewObject<UProceduralMeshComponent>(this);
+    Plaza->SetupAttachment(ParkRoot);
+    Plaza->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Plaza->SetCastShadow(false);
+    Stone.Section(Plaza,0);
+    Edging.Section(Plaza,1);
+    Gravel.Section(Plaza,2);
+    if (auto* Pavers = TintMaterial(PavingSurface,Plaza,FLinearColor(.94f,.93f,.89f)))
+    {
+        Pavers->SetScalarParameterValue(TEXT("CircularPlaza"),1);
+        Plaza->SetMaterial(0,Pavers);
+    }
+    Plaza->SetMaterial(1,TintMaterial(ConcreteSurface,Plaza,FLinearColor(.32f,.34f,.31f)));
+    Plaza->SetMaterial(2,TintMaterial(ConcreteSurface,Plaza,FLinearColor(.37f,.32f,.24f)));
+    Plaza->RegisterComponent();
+
+    // Set the drains and marker lenses into the verge, clear of entrances.
+    for (int32 Bay = 0; Bay < 16; ++Bay)
+    {
+        const double Angle = (Bay+.38)*UE_DOUBLE_TWO_PI/16;
+        if (IsAtApproach(Angle,Outer,88))
+        {
+            continue;
+        }
+        const FVector Radial = Bearing(Angle);
+        const FVector Along = FVector::CrossProduct(FVector::UpVector,Radial);
+        const FRotator Heading = Along.Rotation();
+        const FVector Drain = At(Outer-48,Angle,Elevation(Outer-48));
+        Box(EColor::Asphalt,Drain+FVector(0,0,-.20),{74,21,1.75},Heading);
+        for (int32 Slot = -4; Slot <= 4; ++Slot)
+        {
+            Box(EColor::Steel,Drain+Along*(Slot*7.2)+FVector(0,0,.9),{2.1,17,1.2},Heading);
+        }
+        for (double Offset : {-69.,69.})
+        {
+            const FVector Light = At(Outer-75,Angle,Elevation(Outer-75))+Along*Offset;
+            Disk(EColor::Steel,Light+FVector(0,0,.22),6.7,1.1);
+            Disk(EColor::Cream,Light+FVector(0,0,.94),4.6,.6);
+        }
+    }
+}
+
+void AOutdoorParkMode::BuildEastGardenVerges()
+{
+    struct FPlantingBand
+    {
+        FVector Start, Bend, End;
+        double HalfWidth;
+        bool bStoneEdge;
+    };
+    TArray<FPlantingBand> Bands = {
+        {{3010,440,0},{3720,510,0},{4530,620,0},180,true},
+        {{3160,-460,0},{4000,-610,0},{4960,-515,0},154,true},
+        {{4850,1370,0},{5380,1375,0},{5880,1470,0},217,false},
+        {{6510,1060,0},{7235,880,0},{8020,1225,0},240,false},
+        {{9040,-140,0},{9850,-10,0},{10650,250,0},224,false},
+        {{11510,-115,0},{12320,30,0},{13225,-365,0},245,false},
+    };
+    // Low planting groups occupy grass pockets around the ring and leave avenue mouths open.
+    const FVector2D Sectors[] = {
+        {8,19}, {36,49}, {61,70}, {86,98}, {108,118}, {145,157}, {164,172},
+        {195,207}, {222,233}, {257,268}, {279,291}, {321,332}, {347,354}
+    };
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Sectors); ++Index)
+    {
+        const FVector2D Sector = Sectors[Index];
+        const double A = FMath::DegreesToRadians(Sector.X);
+        const double B = FMath::DegreesToRadians(Sector.Y);
+        const bool bOuter = Index % 4 != 1;
+        const double Direction = bOuter ? 1 : -1;
+        const auto Root = [&](double Angle,double Offset)
+        {
+            return Bearing(Angle)*(RingRadius+120*FMath::Sin(2*Angle)+Direction*Offset);
+        };
+        const double Setback = 570 + (Index%3)*64;
+        Bands.Add({Root(A,Setback-36),Root((A+B)*.5,Setback+155),Root(B,Setback+27),
+            143.0 + (Index%4)*36,false});
+    }
+    const auto AvailableWidth = [this](FVector Point)
+    {
+        double Clearance = TNumericLimits<double>::Max();
+        for (const FParkFootpath& Path : ParkFootpaths)
+        {
+            const FVector Closest = FMath::ClosestPointOnSegment(Point,Path.Start,Path.End);
+            Clearance = FMath::Min(Clearance,FVector::Dist2D(Point,Closest)-Path.HalfWidth);
+        }
+        return Clearance;
+    };
+    FGroundSurface Soil, Stone;
+    const auto AppendSection = [](FGroundSurface& Ground, int32& Previous, FVector Left, FVector Right)
+    {
+        const int32 Here = Ground.Points.Num();
+        Ground.Points.Append({Left,Right});
+        if (Previous != INDEX_NONE)
+        {
+            Ground.Triangles.Append({Previous,Previous+1,Here+1,Previous,Here+1,Here});
+        }
+        Previous = Here;
+    };
+    FFernBed Ferns;
+    FRandomStream Plants(73071);
+    FRandomStream Understory(20741);
+    const FLinearColor LeafColors[] = {{.126f,.258f,.069f,.52f}, {.204f,.308f,.062f,.52f}, {.098f,.276f,.103f,.52f}};
+    for (int32 BandIndex = 0; BandIndex < Bands.Num(); ++BandIndex)
+    {
+        const FPlantingBand& Band = Bands[BandIndex];
+        const int32 Steps = FMath::CeilToInt((FVector::Dist2D(Band.Start,Band.Bend)
+            + FVector::Dist2D(Band.Bend,Band.End))/74);
+        int32 PreviousSoil = INDEX_NONE;
+        int32 PreviousLeft = INDEX_NONE;
+        int32 PreviousRight = INDEX_NONE;
+        for (int32 Index = 0; Index <= Steps; ++Index)
+        {
+            const double T = double(Index)/Steps;
+            const FVector Begin = FMath::Lerp(Band.Start,Band.Bend,T);
+            const FVector Finish = FMath::Lerp(Band.Bend,Band.End,T);
+            const FVector Center = FMath::Lerp(Begin,Finish,T);
+            const FVector Across = FVector::CrossProduct(FVector::UpVector,(Finish-Begin).GetSafeNormal2D());
+            const double Taper = .16+.84*FMath::Sin(T*UE_DOUBLE_PI*.5);
+            const double Width = FMath::Min(Band.HalfWidth*Taper*(1+.10*FMath::Sin(T*21)),AvailableWidth(Center)-77);
+            if (Width < 20)
+            {
+                PreviousSoil = PreviousLeft = PreviousRight = INDEX_NONE;
+                continue;
+            }
+            const FVector Left = Center-Across*Width+FVector(0,0,14);
+            const FVector Right = Center+Across*Width+FVector(0,0,14);
+            AppendSection(Soil,PreviousSoil,Left,Right);
+            if (Band.bStoneEdge)
+            {
+                const FVector Lift(0,0,3.7);
+                AppendSection(Stone,PreviousLeft,Left-Across*9+Lift,Left+Across*8+Lift);
+                AppendSection(Stone,PreviousRight,Right-Across*8+Lift,Right+Across*9+Lift);
+            }
+            if (Width < 51 || Index == 0 || Index == Steps)
+            {
+                continue;
+            }
+            const double Side = Index%2 == 0 ? -1 : 1;
+            const double Group = FMath::Sin(T*17.3+BandIndex*1.64)+.34*FMath::Cos(T*31.4);
+            if (Group > -.36)
+            {
+                const FVector Root = Center+Across*(Width*Understory.FRandRange(-.30,.30))+FVector(0,0,15);
+                const double Spread = FMath::Min(Width*.70,Understory.FRandRange(59,112));
+                const int32 Color = FMath::Clamp(int32((Group+1.34)*1.15),0,2);
+                Ferns.Add(Root,Spread,Understory,LeafColors[Color]);
+            }
+            if (Group < .23 || (Width > 160 && Index%5 == 2))
+            {
+                Shrub(Center+Across*Side*Width*.31+FVector(0,0,15),Plants.FRandRange(58,102));
+            }
+        }
+    }
+
+    auto* Mesh = NewObject<UProceduralMeshComponent>(this);
+    Mesh->SetupAttachment(ParkRoot);
+    Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Mesh->SetCastShadow(false);
+    Soil.Section(Mesh,0);
+    Stone.Section(Mesh,1);
+    Ferns.SetSection(Mesh,2);
+    Mesh->SetMaterial(0,TintMaterial(ConcreteSurface,Mesh,FLinearColor(.31f,.205f,.12f)));
+    Mesh->SetMaterial(1,TintMaterial(ConcreteSurface,Mesh,FLinearColor(.63f,.57f,.47f)));
+    Mesh->RegisterComponent();
+    UE_LOG(LogTemp,Display,TEXT("CHILDLIKE PARK VERGE FERN GROUPS %d"),Ferns.Count);
+}
+
+void AOutdoorParkMode::BuildEastLake()
+{
+    using namespace OutdoorParkLayout;
+    auto* Mesh = NewObject<UProceduralMeshComponent>(this);
+    Mesh->SetupAttachment(ParkRoot);
+    Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Mesh->SetCastShadow(false);
+    FGroundSurface Walk, Edging, Water, WetEdge;
+    for (const TConstArrayView<FVector> Path : {TConstArrayView<FVector>(EastLakeTowerPath),
+        TConstArrayView<FVector>(EastLakeWheelPath)})
+    {
+        Walk.Strip(Path,-189,189,20.4);
+        Edging.Strip(Path,-209,-189,21);
+        Edging.Strip(Path,189,209,21);
+        RegisterParkFootpath(Path,168);
+    }
+
+    // The gravel shelf follows the irregular waterline between clusters of natural stone.
+    constexpr int32 ShoreSamples = 72;
+    const auto Shore = [](int32 Sample, double Extra)
+    {
+        const double Angle = UE_DOUBLE_TWO_PI*(Sample%ShoreSamples)/ShoreSamples;
+        const double Outline = 1+.066*FMath::Cos(3*Angle+.48)+.063*FMath::Sin(5*Angle-.67);
+        return EastLakeCenter+FVector(FMath::Cos(Angle)*(1895*Outline+Extra),
+            FMath::Sin(Angle)*(1110*Outline+Extra),0);
+    };
+    TArray<FVector> Bank;
+    Water.Points.Add(EastLakeCenter);
+    TArray<FLinearColor> Depth{FLinearColor::White};
+    for (int32 Index = 0; Index <= ShoreSamples; ++Index)
+    {
+        const FVector Edge = Shore(Index,0);
+        Water.Points.Append({Shore(Index,-148),Edge});
+        Depth.Append({FLinearColor::White,FLinearColor::Black});
+        Bank.Add(FVector(Edge.X,Edge.Y,0));
+        if (Index > 0)
+        {
+            const int32 InnerA = Index*2-1;
+            const int32 OuterA = InnerA+1;
+            const int32 InnerB = InnerA+2;
+            const int32 OuterB = InnerA+3;
+            Water.Triangles.Append({0,InnerB,InnerA,InnerA,OuterB,OuterA,InnerA,InnerB,OuterB});
+        }
+        if (Index < ShoreSamples && Index%4 == 1)
+        {
+            const FVector DryEdge = Shore(Index,37)-FVector(0,0,7);
+            PlaceSceneryProp(ParkRoot,TEXT("/Game/RealScenery/FlumeBoulder/Boulder/StaticMeshes/Boulder"),
+                DryEdge,Index*31,.46+.11*(Index%5));
+            const FVector Plant = Shore(Index,91)-FVector(0,0,7);
+            Shrub(Plant,69+(Index%3)*16);
+            Shrub(Plant+FVector(65,-39,0),49+(Index%5)*11);
+        }
+    }
+    Edging.Strip(Bank,-57,-10,19.7);
+    WetEdge.Strip(Bank,-12,7,18.2);
+    Walk.Section(Mesh,0);
+    Edging.Section(Mesh,1);
+    Water.Section(Mesh,2,Depth);
+    WetEdge.Section(Mesh,3);
+    Mesh->SetMaterial(0,PavingSurface);
+    Mesh->SetMaterial(1,TintMaterial(ConcreteSurface,Mesh,FLinearColor(.62f,.54f,.39f)));
+    Mesh->SetMaterial(3,TintMaterial(ConcreteSurface,Mesh,FLinearColor(.235f,.27f,.21f)));
+    auto* LakeWater = LoadObject<UMaterialInterface>(nullptr,
+        TEXT("/Game/Materials/ParkWaterEffects/LagoonReflection.LagoonReflection"));
+    if (LakeWater)
+    {
+        EastLakeWater = UMaterialInstanceDynamic::Create(LakeWater,Mesh);
+        Mesh->SetMaterial(2,EastLakeWater);
+    }
+    else
+    {
+        Mesh->SetMaterial(2,WaterSurface);
+    }
+    Mesh->RegisterComponent();
+
+    const auto NearLakePath = [this](const FVector& Root)
+    {
+        return ParkFootpaths.ContainsByPredicate([&](const FParkFootpath& Path)
+        {
+            const FVector Near = FMath::ClosestPointOnSegment(Root,Path.Start,Path.End);
+            return FVector::DistSquared2D(Root,Near) < FMath::Square(Path.HalfWidth+77);
+        });
+    };
+    // Low reed pockets leave room for unobstructed sightlines from the deck.
+    TArray<FVector> Reeds, ReedNormals;
+    TArray<FLinearColor> ReedColors;
+    TArray<int32> ReedTriangles;
+    FRandomStream Margins(3151);
+    for (int32 Anchor : {9,15,21,29,34,42,51,59,65})
+    {
+        const FVector BankPoint = Shore(Anchor,-17);
+        const FVector AtDeck = FMath::ClosestPointOnSegment(BankPoint,EastLakeBoardwalk[0],EastLakeBoardwalk[2]);
+        if (FVector::DistSquared2D(BankPoint,AtDeck) < FMath::Square(410.0))
+        {
+            continue;
+        }
+        for (int32 Cluster = 0; Cluster < 5; ++Cluster)
+        {
+            const FVector Foot = Shore(Anchor+Cluster/2-1,Margins.FRandRange(-46,18));
+            if (NearLakePath(Foot))
+            {
+                continue;
+            }
+            for (int32 Blade = 0; Blade < 10; ++Blade)
+            {
+                const double Angle = Margins.FRandRange(0,UE_TWO_PI);
+                const FVector Leaf = Bearing(Angle);
+                const FVector Across(-Leaf.Y,Leaf.X,0);
+                const FVector Root = Foot+Leaf*Margins.FRandRange(1,24)-FVector(0,0,4);
+                const double Height = Margins.FRandRange(30,96);
+                const double Spread = Margins.FRandRange(1.3,3.5);
+                const FVector Elbow = Root+Leaf*(Height*.12)+FVector(0,0,Height*.55);
+                const FVector Tip = Root+Leaf*(Height*.33)+FVector(0,0,Height);
+                const FLinearColor Dark(.068f,.120f,.039f,0);
+                const FLinearColor BladeColor = FLinearColor(.203f,.238f,.077f,0)*Margins.FRandRange(.66,1.23);
+                const int32 First = Reeds.Num();
+                Reeds.Append({Root-Across*Spread,Root+Across*Spread,Elbow-Across*Spread*.68,
+                    Elbow+Across*Spread*.68,Tip});
+                for (int32 Point = 0; Point < 5; ++Point)
+                {
+                    ReedNormals.Add((Leaf+FVector(0,0,.36)).GetSafeNormal());
+                    ReedColors.Add(Point < 2 ? Dark : BladeColor);
+                }
+                ReedTriangles.Append({First,First+1,First+2,First+1,First+3,First+2,First+2,First+3,First+4,
+                    First,First+2,First+1,First+1,First+2,First+3,First+2,First+4,First+3});
+            }
+        }
+    }
+    if (auto* ReedMaterial = LoadObject<UMaterialInterface>(nullptr,
+        TEXT("/Game/RealScenery/Foliage/M_WoodlandCanopy.M_WoodlandCanopy")))
+    {
+        Mesh->CreateMeshSection_LinearColor(4,Reeds,ReedTriangles,ReedNormals,{},ReedColors,{},false);
+        Mesh->SetMaterial(4,ReedMaterial);
+    }
+
+    for (int32 Anchor : {8,22,30,37,44,52,58,66})
+    {
+        for (int32 Offset = -1; Offset <= 2; ++Offset)
+        {
+            const FVector Root = Shore(Anchor+Offset,88+11*FMath::Abs(Offset))-FVector(0,0,6);
+            const FVector Deck = FMath::ClosestPointOnSegment(Root,EastLakeBoardwalk[0],EastLakeBoardwalk[2]);
+            if (!NearLakePath(Root) && FVector::DistSquared2D(Root,Deck) > FMath::Square(226.0))
+            {
+                Shrub(Root,42+(Anchor*13+Offset*17)%45);
+            }
+        }
+    }
+
+    const FVector JettyRoot = EastLakeBoardwalk[0];
+    const FVector JettyEnd = EastLakeBoardwalk[2];
+    RegisterParkFootpath(EastLakeBoardwalk,117);
+    const FVector DeckWidth[] = {JettyEnd-FVector(215,0,0),JettyEnd+FVector(215,0,0)};
+    RegisterParkFootpath(DeckWidth,100);
+    for (double Y = JettyRoot.Y+147; Y <= JettyEnd.Y+103; Y += 24)
+    {
+        const bool bViewingBay = Y >= JettyEnd.Y-148;
+        Box(EColor::Wood,{JettyRoot.X,Y,27},{bViewingBay ? 607.0 : 309.0,23,10});
+    }
+    for (double Side : {-1.0,1.0})
+    {
+        const FVector Near = JettyRoot+FVector(Side*152,180,24);
+        const FVector Widen = JettyEnd+FVector(Side*152,-151,24);
+        const FVector Corner = JettyEnd+FVector(Side*301,-151,24);
+        const FVector Far = JettyEnd+FVector(Side*301,108,24);
+        Fence(Near,Widen,94);
+        Fence(Widen,Corner,94);
+        Fence(Corner,Far,94);
+        for (double Y : {1130.0,1530.0,1870.0})
+        {
+            Box(EColor::Concrete,{JettyRoot.X+Side*127,Y,14},{35,41,37});
+        }
+        for (double Along : {-126.,73.})
+        {
+            const FVector Foot = JettyEnd+FVector(Side*251,Along,0);
+            RoundedBox(EColor::Concrete,Foot+FVector(0,0,10),{39,44,20});
+            RoundedBox(EColor::Steel,Foot+FVector(0,0,21),{28,32,10});
+            Box(EColor::Steel,Foot+FVector(0,0,31),{44,27,2});
+            for (double Offset : {-14.,14.})
+            {
+                Disk(EColor::Steel,Foot+FVector(Offset,0,33),2,2);
+            }
+        }
+    }
+    const FVector AcrossJetty(301,0,0);
+    const FVector FrontRail = JettyEnd+FVector(0,108,24);
+    Fence(FrontRail-AcrossJetty,FrontRail+AcrossJetty,94);
+    Tube(EColor::Wood,FrontRail-AcrossJetty+FVector(0,0,97),
+        FrontRail+AcrossJetty+FVector(0,0,97),8);
+    PlaceSceneryProp(ParkRoot,BenchMesh,JettyEnd+FVector(-197,-101,32),0,1.02);
+    PlaceSceneryProp(ParkRoot,LampMesh,JettyRoot+FVector(207,160,23),90,.88);
+
+    // A shallow gravel shelf meets the water, with irregular stone outcrops on the bank.
+    const FVector Island(10365,2900,0);
+    const FRotator IslandBearing(0,26,0);
+    const auto IslandPoint = [&](double Angle,double Radius,double Height)
+    {
+        const double Rim = 1+.13*FMath::Sin(3*Angle+.52)+.071*FMath::Cos(5*Angle-.23);
+        const FVector Offset = IslandBearing.RotateVector(FVector(425*FMath::Cos(Angle),248*FMath::Sin(Angle),0));
+        return Island+Offset*(Radius*Rim)+FVector(0,0,Height+Radius*4*FMath::Sin(3*Angle));
+    };
+    const auto IslandBand = [&](FGroundSurface& Band,double InnerRadius,double OuterRadius,double InnerZ,double OuterZ)
+    {
+        constexpr int32 Sides = 48;
+        for (int32 Index = 0; Index <= Sides; ++Index)
+        {
+            const double Angle = Index*UE_DOUBLE_TWO_PI/Sides;
+            Band.Points.Append({IslandPoint(Angle,InnerRadius,InnerZ),IslandPoint(Angle,OuterRadius,OuterZ)});
+            if (Index > 0)
+            {
+                const int32 A = (Index-1)*2;
+                Band.Triangles.Append({A,A+2,A+1,A+1,A+2,A+3});
+            }
+        }
+    };
+    FGroundSurface IslandSoil, IslandGravel;
+    constexpr int32 SoilSides = 48;
+    IslandSoil.Points.Add(Island+FVector(0,0,66));
+    for (int32 Side = 0; Side < SoilSides; ++Side)
+    {
+        IslandSoil.Points.Add(IslandPoint(Side*UE_DOUBLE_TWO_PI/SoilSides,.75,40));
+        IslandSoil.Triangles.Append({0,(Side+1)%SoilSides+1,Side+1});
+    }
+    IslandBand(IslandGravel,.75,1.10,40,15);
+    IslandSoil.Section(Mesh,5);
+    IslandGravel.Section(Mesh,6);
+    Mesh->SetMaterial(5,TintMaterial(ConcreteSurface,Mesh,FLinearColor(.31f,.27f,.17f)));
+    Mesh->SetMaterial(6,TintMaterial(ConcreteSurface,Mesh,FLinearColor(.47f,.41f,.31f)));
+    for (int32 Group : {0,1,4,5,8,11,12,15,17,18})
+    {
+        const double Angle = Group*UE_DOUBLE_TWO_PI/20;
+        const FVector Rock = IslandPoint(Angle,.92,23);
+        PlaceSceneryProp(ParkRoot,TEXT("/Game/RealScenery/FlumeBoulder/Boulder/StaticMeshes/Boulder"),
+            Rock,Group*46,.37+.077*(Group%6));
+    }
+    for (int32 Plant = 0; Plant < 13; ++Plant)
+    {
+        const double Angle = Plant*2.39996323;
+        const double Radius = .30+.37*FMath::Sqrt((Plant+.5)/13.0);
+        Shrub(IslandPoint(Angle,Radius,62-Radius*34),57+Plant%4*14);
+    }
+    Tree(IslandPoint(2.3,.19,59),.88,false);
+    Tree(IslandPoint(.7,.43,52),.67,false);
+
+    GardenBed({9260,512,9},{417,153},FRotator(0,-20,0),5273,true);
+    GardenBed({11640,405,9},{510,165},FRotator(0,16,0),5279,true);
+    GardenBed({12970,567,9},{314,148},FRotator(0,-29,0),5293,false);
+    GardenBed({9260,4460,9},{342,126},FRotator(0,26,0),5303,true);
+    GardenBed({10880,4770,9},{461,162},FRotator(0,13,0),5329,false);
+    // Backless seating sits below the north path, facing the lake.
+    for (const FVector& Bench : {FVector(9820,4004,21),FVector(10475,4020,21)})
+    {
+        const FRotator Align(0,5,0);
+        Box(EColor::Paving,Bench-FVector(0,0,2),{358,171,8},Align);
+        for (double Side : {-1.0,1.0})
+        {
+            RoundedBox(EColor::Concrete,Bench+Align.RotateVector(FVector(Side*101,0,19)),{34,48,43},Align);
+        }
+        for (double Slat : {-20.0,0.0,20.0})
+        {
+            RoundedBox(EColor::Wood,Bench+Align.RotateVector(FVector(0,Slat,47)),{279,17,7},Align);
+        }
+    }
+    Tree({10060,4920,0},1.19,false);
+    Tree({10480,5060,0},1.31,true);
+    RestShelter({11710,4980,9},FRotator(0,17,0));
+
+    for (const FVector& Lamp : {FVector(8920,1290,9),FVector(10190,578,9),FVector(12100,721,9),
+        FVector(13210,1100,9),FVector(9650,4510,9),FVector(11210,4660,9)})
+    {
+        PlaceSceneryProp(ParkRoot,LampMesh,Lamp,0,.94);
+    }
+    const auto Waymarker = [&](FVector Ground, const TCHAR* Caption, double Yaw, FVector Branch)
+    {
+        Tube(EColor::Teal,Ground+FVector(0,0,24),Ground+FVector(0,0,205),11);
+        const FRotator Facing(0,Yaw,0);
+        const double ArrowSide = FMath::Sign(FVector::DotProduct(Branch,Facing.RotateVector(FVector::RightVector)));
+        const FVector Plate = Ground+FVector(0,0,202);
+        auto* Label = Sign(Plate-Facing.RotateVector(FVector(0,ArrowSide*10,0)),Caption,Facing,1.10);
+        Label->SetTextRenderColor(FColor(255,238,197));
+        const auto Mark = [&](double Y,double Z) { return Plate+Facing.RotateVector(FVector(15,Y,Z)); };
+        const FVector Tip = Mark(ArrowSide*87,0);
+        const FVector Tail = Mark(ArrowSide*65,0);
+        Tube(EColor::Gold,Tail,Tip,3.4);
+        for (double Z : {-7.,7.})
+        {
+            Tube(EColor::Gold,Tip,Mark(ArrowSide*78,Z),3.4);
+        }
+    };
+    Waymarker(EastLakeBoardwalk[0]+FVector(-229,-220,0),TEXT("湖畔栈道"),182,EastLakeBoardwalk[1]-EastLakeBoardwalk[0]);
+    Waymarker({8665,2752,0},TEXT("摩天轮"),202,EastLakeWheelPath[1]-EastLakeWheelPath[0]);
+    Waymarker({8690,2220,0},TEXT("跳楼机"),198,EastLakeTowerPath[3]-EastLakeTowerPath[2]);
 }
 
 void AOutdoorParkMode::BuildParadeWalk()
@@ -731,8 +1765,91 @@ void AOutdoorParkMode::BuildParadeWalk()
         }
     }
 
+    // These are distances along the paving centerline, including the bends on each branch.
+    const auto PathLength = [](TConstArrayView<FVector> Path)
+    {
+        double Centimeters = 0;
+        for (int32 Index = 1; Index < Path.Num(); ++Index)
+        {
+            Centimeters += FVector::Dist2D(Path[Index-1],Path[Index]);
+        }
+        return Centimeters;
+    };
+    struct FParadeDestination
+    {
+        int32 Section;
+        const TCHAR* Name;
+        double ApproachLength;
+    };
+    const FParadeDestination Stops[] = {
+        {9,TEXT("摩天轮方向"),PathLength(ParadeEastLink)},
+        {ParadeWaterGardenSection,TEXT("水景花园"),525},
+        {63,TEXT("激流勇进方向"),PathLength(ParadeNorthLink)},
+        {96,TEXT("入口"),PathLength(ParadeWestLink)},
+        {ParadeMarketSection,TEXT("休息街区"),930},
+        {ParadeTheatreSection,TEXT("演艺广场"),850},
+        {154,TEXT("海盗船方向"),PathLength(ParadeSouthLink)}
+    };
+    for (int32 Stop = 0; Stop < UE_ARRAY_COUNT(Stops); ++Stop)
+    {
+        const int32 Next = (Stop+1)%UE_ARRAY_COUNT(Stops);
+        const int32 First = Stops[Stop].Section;
+        const int32 Last = Stops[Next].Section + (Next == 0 ? ParadeSections : 0);
+        const int32 Station = (First+Last)/2;
+        const FVector Along = (ParadePoint(Station+1)-ParadePoint(Station-1)).GetSafeNormal2D();
+        const FVector Out = FVector::CrossProduct(Along,FVector::UpVector);
+        const FVector Post = ParadePoint(Station) + Out*467;
+        RoundedBox(EColor::Concrete,Post+FVector(0,0,35),{64,64,42});
+        Tube(EColor::Steel,Post+FVector(0,0,50),Post+FVector(0,0,250),11);
+        Disk(EColor::Gold,Post+FVector(0,0,254),13,11);
+        for (int32 Direction : {-1,1})
+        {
+            const int32 TargetSection = Direction > 0 ? Last : First;
+            const FParadeDestination& Destination = Stops[Direction > 0 ? Next : Stop];
+            double Remaining = Destination.ApproachLength;
+            for (int32 Section = Station; Section != TargetSection; Section += Direction)
+            {
+                Remaining += FVector::Dist2D(ParadePoint(Section),ParadePoint(Section+Direction));
+            }
+            const FString Distance = FString::Printf(TEXT("%d m"),FMath::RoundToInt(Remaining/100));
+            const FRotator Facing = (-Along*Direction).Rotation();
+            const FVector Blade = Post + Facing.Vector()*19 - Out*70;
+            Sign(Blade+FVector(0,0,212),Destination.Name,Facing,1.06);
+            Sign(Blade+FVector(0,0,162),*Distance,Facing,.76);
+        }
+    }
+
+    // A recessed lay-by gives the east approach room to stop and look out toward the coaster.
+    const FVector Inbound = EastOverlookHeading;
+    const FVector TowardView = EastOverlookNormal;
+    const FRotator Outlook = Inbound.Rotation();
+    const FVector Terrace = EastOverlookCenter;
+    Road.Strip(EastOverlookAccess,-158,158,19.4);
+    RegisterParkFootpath(EastOverlookAccess,134);
+    const FVector Front[] = {Terrace-Inbound*455,Terrace+Inbound*455};
+    Road.Strip(Front,-224,224,19.6);
+    RegisterParkFootpath(Front,195);
+    RestShelter(Terrace+TowardView*4+FVector(0,0,8),Outlook);
+    Fence(Terrace-Inbound*475+TowardView*254+FVector(0,0,18),
+        Terrace+Inbound*475+TowardView*254+FVector(0,0,18),100);
+    for (double Side : {-1.0,1.0})
+    {
+        const FVector Bed = Terrace+Inbound*Side*508+TowardView*205;
+        GardenBed(Bed+FVector(0,0,9),{202,146},Outlook,Side < 0 ? 2801 : 2803,true);
+        FanPalm(Bed+TowardView*91,.82,Outlook.Yaw+Side*65);
+    }
+    const FVector NamePost = Terrace-Inbound*345-TowardView*150;
+    Tube(EColor::Teal,NamePost+FVector(0,0,19),NamePost+FVector(0,0,223),10);
+    Sign(NamePost+FVector(0,0,224),TEXT("观景台"),(-TowardView).Rotation(),.98);
+
+    Road.Strip(ParadeMarketPath,-205,205,19.6);
+    Curb.Strip(ParadeMarketPath,-222,-205,20.1);
+    Curb.Strip(ParadeMarketPath,205,222,20.1);
+    RegisterParkFootpath(ParadeMarketPath,176);
+    BuildParadeMarket();
+
     Road.Section(Mesh,0);
-    Curb.Section(Mesh,1);
+    Curb.OutsidePaving(Road).Section(Mesh,1);
     Inlay.Section(Mesh,2);
     Mesh->SetMaterial(0,TintMaterial(PavingSurface,Mesh,FLinearColor(.85f,.83f,.78f)));
     Mesh->SetMaterial(1,TintMaterial(ConcreteSurface,Mesh,FLinearColor(.74f,.69f,.57f)));
@@ -786,9 +1903,13 @@ void AOutdoorParkMode::RegisterParkFootpath(TConstArrayView<FVector> Points, dou
 
 FVector AOutdoorParkMode::ConstrainToParkFootpaths(FVector Previous, FVector Requested) const
 {
+    if (BlocksParadeWalking(Previous,Requested))
+    {
+        return Previous;
+    }
     const FVector Ground(Requested.X, Requested.Y, 0);
     const double Radius = Ground.Size2D();
-    if (Radius >= 681 && Radius <= 1990)
+    if (Radius >= OutdoorParkLayout::FountainWalkRadius && Radius <= 1990)
     {
         return Requested;
     }
@@ -804,7 +1925,7 @@ FVector AOutdoorParkMode::ConstrainToParkFootpaths(FVector Previous, FVector Req
         }
     };
     const FVector Radial = Radius > UE_SMALL_NUMBER ? Ground.GetSafeNormal2D() : Previous.GetSafeNormal2D();
-    Compare(Radial * FMath::Clamp(Radius, 681.0, 1990.0));
+    Compare(Radial * FMath::Clamp(Radius, OutdoorParkLayout::FountainWalkRadius, 1990.0));
     for (const FParkFootpath& Part : ParkFootpaths)
     {
         const FVector Closest = FMath::ClosestPointOnSegment(Ground, Part.Start, Part.End);
@@ -876,7 +1997,7 @@ void AOutdoorParkMode::UpdateParkWalking(APlayerController* PC, float DeltaSecon
         FVector Destination = ConstrainToParkFootpaths(Previous, Requested);
         Destination.Z = (bWasXR ? 0 : 181) + FMath::Max(FlumeDockRiseAt(Destination),CarouselWalkRiseAt(Destination));
         ViewCamera->SetActorLocation(Destination);
-        bAwayFromParkDirectory |= FVector::DistSquared2D(Previous, FVector(-2080,0,0)) > FMath::Square(170.0);
+        bAwayFromParkDirectory |= FVector::DistSquared2D(Previous, OutdoorParkLayout::PlazaArrival) > FMath::Square(170.0);
     }
     if (bAwayFromParkDirectory && ReturnLabel && (!Input.IsNearlyZero() || bLookChanged))
     {

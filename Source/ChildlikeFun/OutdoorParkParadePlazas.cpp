@@ -1,6 +1,8 @@
 #include "OutdoorParkMode.h"
+#include "OutdoorParkLayout.h"
 #include "SceneryProp.h"
 #include "Components/PointLightComponent.h"
+#include "Components/SpotLightComponent.h"
 #include "Components/TextRenderComponent.h"
 
 namespace
@@ -65,7 +67,20 @@ void AOutdoorParkMode::BuildParadeTheatre(FVector Road, FRotator AcrossRoad)
             PlaceSceneryProp(ParkRoot,BenchMesh,Seat+FVector(0,0,29),Facing.Yaw,1.06f);
         }
         PlaceSceneryProp(ParkRoot,LampMesh,At(490,Side*1720,26),Facing.Yaw,1.12f);
-        FixtureLight(At(1910,Side*970,670),750,640);
+        auto* Downlight = NewObject<USpotLightComponent>(this);
+        Downlight->SetupAttachment(ParkRoot);
+        Downlight->SetMobility(EComponentMobility::Movable);
+        const FVector LightPosition = At(1860,Side*1090,773);
+        Downlight->SetRelativeLocationAndRotation(LightPosition,(At(1520,Side*620,144)-LightPosition).Rotation());
+        Downlight->SetIntensityUnits(ELightUnits::Lumens);
+        Downlight->SetIntensity(255);
+        Downlight->SetAttenuationRadius(1030);
+        Downlight->SetInnerConeAngle(19);
+        Downlight->SetOuterConeAngle(36);
+        Downlight->SetLightColor(FLinearColor(.99,.74,.52));
+        Downlight->SetCastShadows(false);
+        Downlight->RegisterComponent();
+        ParadeApronLights.Add(Downlight);
     }
     for (int32 Slat = -16; Slat <= 16; ++Slat)
     {
@@ -185,4 +200,109 @@ void AOutdoorParkMode::BuildParadeWaterGarden(FVector Road, FRotator AcrossRoad)
     const FVector Post = At(459,590);
     RoundedBox(EColor::Concrete,Post+FVector(0,0,68),{80,80,115},AcrossRoad);
     Sign(Post+FVector(0,0,154),TEXT("水景花园"),Facing,1.02);
+}
+
+void AOutdoorParkMode::BuildParadeMarket()
+{
+    using namespace OutdoorParkLayout;
+    const FRotator IntoCourt = ParadeMarketIn.Rotation();
+    const FRotator StreetFacing = (-ParadeMarketIn).Rotation();
+
+    BuildParkFrontage(MarketPoint(1460,-1435),MarketPoint(930,-1435),IntoCourt,2);
+    BuildParkFrontage(MarketPoint(1550,1435),MarketPoint(930,1435),IntoCourt,1);
+
+    // A generous arcade fronts the tea pavilion, with a clear aisle ahead of the columns.
+    Box(EColor::Paving,MarketPoint(1255,0,18.5),{665,2030,8},IntoCourt);
+    const FVector CourtApproach[] = {MarketPoint(930,0),MarketPoint(1285,0)};
+    const FVector Arcade[] = {MarketPoint(1285,-890),MarketPoint(1285,890)};
+    RegisterParkFootpath(CourtApproach,180);
+    RegisterParkFootpath(Arcade,138);
+    RoundedBox(EColor::Concrete,MarketPoint(1970,0,25),{890,1955,47},IntoCourt);
+    Box(EColor::Cream,MarketPoint(2395,0,255),{35,1940,445},IntoCourt);
+    Box(EColor::Brick,MarketPoint(2412,0,92),{18,1955,126},IntoCourt);
+    Box(EColor::Wood,MarketPoint(1990,0,461),{858,1960,55},IntoCourt);
+    for (double Side : {-1.0,1.0})
+    {
+        const double Edge = Side*962;
+        Box(EColor::Cream,MarketPoint(2000,Edge,255),{772,37,439},IntoCourt);
+        Box(EColor::Brick,MarketPoint(2000,Edge,86),{786,48,97},IntoCourt);
+        RoundedBox(EColor::Teal,MarketPoint(1680,Side*466,104),{101,841,117},IntoCourt);
+        Box(EColor::Wood,MarketPoint(1672,Side*466,167),{132,866,17},IntoCourt);
+        for (int32 Window = 0; Window < 3; ++Window)
+        {
+            const double Along = Side*(142+Window*294);
+            Box(EColor::Wood,MarketPoint(2369,Along,289),{28,243,212},IntoCourt);
+            Box(EColor::Teal,MarketPoint(2350,Along,291),{9,213,174},IntoCourt);
+            for (double Height : {236.0,292.0,348.0})
+            {
+                Box(EColor::Cream,MarketPoint(2343,Along,Height),{10,218,7},IntoCourt);
+            }
+        }
+    }
+
+    // The full-length tiled canopy reads as one roof from the ring.
+    const FVector Ridge = MarketPoint(1880,0,618);
+    for (double Side : {-1.0,1.0})
+    {
+        const FVector Eave = MarketPoint(1880+Side*620,0,428);
+        const FRotator Pitch = (Side > 0 ? (Eave-Ridge) : (Ridge-Eave)).Rotation();
+        Box(EColor::Brick,(Ridge+Eave)*.5,{FVector::Distance(Ridge,Eave)+35,2160,23},Pitch);
+        for (int32 Seam = -21; Seam <= 21; ++Seam)
+        {
+            const FVector Offset = ParadeMarketAlong*(Seam*50)+FVector(0,0,13);
+            Tube(EColor::Brick,Eave+Offset,Ridge+Offset,6.5);
+        }
+        Tube(EColor::Wood,Eave-ParadeMarketAlong*1080,Eave+ParadeMarketAlong*1080,10);
+    }
+    Tube(EColor::Gold,Ridge-ParadeMarketAlong*1070+FVector(0,0,20),
+        Ridge+ParadeMarketAlong*1070+FVector(0,0,20),13);
+
+    for (double Along : {-910.0,-455.0,455.0,910.0})
+    {
+        RoundedBox(EColor::Concrete,MarketPoint(1510,Along,52),{71,71,66},IntoCourt);
+        RoundedBox(EColor::Wood,MarketPoint(1510,Along,246),{47,47,336},IntoCourt);
+        RoundedBox(EColor::Cream,MarketPoint(1510,Along,414),{73,67,34},IntoCourt);
+        Tube(EColor::Wood,MarketPoint(1510,Along,371),MarketPoint(1650,Along,427),9);
+    }
+    Box(EColor::Coral,MarketPoint(1480,0,445),{68,2040,51},IntoCourt);
+    Box(EColor::Gold,MarketPoint(1443,0,432),{11,2060,9},IntoCourt);
+    for (double Along : {-111.0,111.0})
+    {
+        Tube(EColor::Steel,MarketPoint(1248,Along,394),MarketPoint(1470,Along,428),5);
+    }
+    Sign(MarketPoint(1237,0,402),TEXT("林荫茶亭"),StreetFacing,1.32);
+    for (int32 Bay = -5; Bay <= 5; ++Bay)
+    {
+        Box(EColor::Wood,MarketPoint(1770,Bay*178,414),{1022,24,29},IntoCourt);
+    }
+
+    for (double Left : {-1.0,1.0})
+    {
+        for (double Along : {Left*575,Left*795})
+        {
+            const FVector Lamp = MarketPoint(1562,Along,394);
+            Tube(EColor::Steel,Lamp,Lamp+FVector(0,0,39),4.5);
+            Disk(EColor::Gold,Lamp,18,9);
+            Form(EForm::Sphere,EColor::IvoryLight,Lamp-FVector(0,0,17),{29,29,26});
+        }
+        const FVector Planter = MarketPoint(613,Left*891);
+        GardenBed(Planter+FVector(0,0,9),{365,154},StreetFacing,Left < 0 ? 3721 : 3821,true);
+        PlaceSceneryProp(ParkRoot,BenchMesh,MarketPoint(720,Left*891,17),StreetFacing.Yaw+180,1);
+        PlaceSceneryProp(ParkRoot,LampMesh,MarketPoint(669,Left*1270,17),StreetFacing.Yaw,1);
+        // Leave the central counter clear for service and group the displays toward the ends.
+        for (double Along : {Left*504,Left*749})
+        {
+            RoundedBox(EColor::Wood,MarketPoint(1671,Along,181),{75,160,11},IntoCourt);
+            for (int32 Cup = -1; Cup <= 1; ++Cup)
+            {
+                Disk(EColor::Cream,MarketPoint(1649,Along+Cup*26,194),8,15);
+                Disk(EColor::Gold,MarketPoint(1649,Along+Cup*26,185),9,3);
+            }
+            Disk(EColor::Teal,MarketPoint(1694,Along-34,205),13,39);
+            Disk(EColor::Cream,MarketPoint(1694,Along-34,226),9,5);
+            Disk(EColor::Blue,MarketPoint(1694,Along+36,200),11,31);
+        }
+        Tree(MarketPoint(2260,Left*1410),1.22,Left > 0);
+        GardenBed(MarketPoint(2450,Left*840,9),{380,160},StreetFacing,Left < 0 ? 3723 : 3823,false);
+    }
 }

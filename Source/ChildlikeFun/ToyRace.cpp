@@ -4,6 +4,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
 #include "Engine/Font.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
 
 #if PLATFORM_ANDROID
@@ -49,6 +50,12 @@ void UChildlikeToyScene::BuildRaceCourse()
 
     UMaterialInterface* Turf = Surface(FColor(64, 102, 84), 0.98f);
     UMaterialInterface* Asphalt = Surface(FColor(47, 57, 61), 0.94f);
+    if (auto* Texture = LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Materials/ParkGround/M_Asphalt.M_Asphalt")))
+    {
+        auto* FinishMaterial = Finish(Texture,FColor(135,146,148),.89f);
+        FinishMaterial->SetScalarParameterValue(TEXT("Tiling"),1.0f/92.0f);
+        Asphalt = FinishMaterial;
+    }
     UMaterialInterface* PaintRed = Surface(FColor(207, 61, 47), 0.61f);
     UMaterialInterface* PaintWhite = Surface(FColor(240, 232, 211), 0.70f);
     UMaterialInterface* Rail = Surface(FColor(54, 90, 103), 0.61f);
@@ -168,6 +175,35 @@ void UChildlikeToyScene::BuildRaceCourse()
         }
     }
 
+    auto* Marker = LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Materials/InterfaceSurface.InterfaceSurface"));
+    RaceGateWaiting = Surface(FColor(83,110,108),.61f);
+    RaceGateActive = Finish(Marker ? Marker : Paint.Get(),FColor(255,199,75),.63f);
+    RaceGatePassed = Finish(Marker ? Marker : Paint.Get(),FColor(104,214,159),.63f);
+    for (int32 Sector = 0; Sector < RaceGateCount; ++Sector)
+    {
+        const int32 Point = Sector*PointCount/RaceGateCount;
+        const FVector Center = RaceCenterline[Point];
+        const FRotator Facing = (RaceCenterline[(Point+1)%PointCount]-Center).Rotation();
+        const FVector Lateral = FVector::CrossProduct(FVector::UpVector,Facing.Vector());
+        for (double Side : {-1.0,1.0})
+        {
+            const FVector Base = Center+Lateral*(Side*(TrackHalfWidth+21.0));
+            Cylinder(RaceRoot,Base+FVector(0,0,2.0),6.5f,4.0f,Rubber);
+            Box(RaceRoot,Base+FVector(0,0,10.4),{8,8,17},Rail)->SetRelativeRotation(Facing);
+            auto* Lamp = Box(RaceRoot,Base+FVector(0,0,20.6),{8.5,8.5,5.3},RaceGateWaiting);
+            Lamp->SetRelativeRotation(Facing);
+            Lamp->SetCastShadow(false);
+            RaceGateLights.Add(Lamp);
+            if (Sector != 0)
+            {
+                auto* Stripe = Box(RaceRoot,Center+Lateral*(Side*(TrackHalfWidth-4.0))+FVector(0,0,.41),
+                    {2.3,8,.09},PaintWhite);
+                Stripe->SetRelativeRotation(Facing);
+                Stripe->SetCastShadow(false);
+            }
+        }
+    }
+
     // The pit apron sits off the racing line, alongside the main straight.
     const FVector Pit = RaceCenter + FVector(-317, -37, 0);
     Box(RaceRoot, Pit + FVector(0, 0, 0.28), FVector(51, 236, 0.52), Asphalt)->SetCastShadow(false);
@@ -241,6 +277,7 @@ void UChildlikeToyScene::OpenRace()
         BuildRaceCourse();
     }
     bRaceOpen = true;
+    RaceTargetLaps = RaceLapGoal;
 #if PLATFORM_ANDROID
     constexpr auto AlphaBlend = EOpenXREnvironmentBlendMode::AlphaBlend;
     bRaceRestoresPassthrough = UOpenXRBlueprintFunctionLibrary::GetEnvironmentBlendMode() == AlphaBlend;
@@ -272,20 +309,66 @@ void UChildlikeToyScene::CloseRace()
 
 void UChildlikeToyScene::ResetRace()
 {
+    PlaceCarOnCourse(0);
+    RaceGate = 1;
+    RaceLaps = RaceRecoveries = 0;
+    RaceSeconds = RaceLapStartedAt = RaceLastLapSeconds = 0.0;
+    bRaceClockRunning = bRaceUsedAssist = false;
+    RefreshRaceGateLights();
+}
+
+void UChildlikeToyScene::PlaceCarOnCourse(int32 Point)
+{
     SetCarWheelsSimulated(false);
     CarBody->SetSimulatePhysics(false);
     CarBody->AttachToComponent(SceneRoot, FAttachmentTransformRules::KeepWorldTransform);
-    const FVector Start = RaceCenterline[0] + FVector(0, 0, 3.2);
-    CarBody->SetWorldLocationAndRotation(Start, (RaceCenterline[1] - RaceCenterline[0]).Rotation(),
+    const FVector Start = RaceCenterline[Point] + FVector(0, 0, 3.2);
+    const FVector Ahead = RaceCenterline[(Point+1)%RaceCenterline.Num()]-RaceCenterline[Point];
+    CarBody->SetWorldLocationAndRotation(Start, Ahead.Rotation(),
         false, nullptr, ETeleportType::TeleportPhysics);
     CarBody->SetSimulatePhysics(true);
     CarBody->SetPhysicsLinearVelocity(FVector::ZeroVector);
     CarBody->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector);
     SetCarWheelsSimulated(true);
-    RaceGate = 1;
-    RaceLaps = 0;
-    RaceSeconds = RaceLapStartedAt = RaceLastLapSeconds = 0.0;
-    bRaceClockRunning = bRaceUsedAssist = false;
+    PreviousRacePosition = Start;
+}
+
+void UChildlikeToyScene::SetRacePractice(bool bPractice)
+{
+    if (bRaceOpen && (!bRaceClockRunning || IsRaceFinished()))
+    {
+        RaceTargetLaps = bPractice ? 1 : RaceLapGoal;
+        ResetRace();
+    }
+}
+
+bool UChildlikeToyScene::RecoverRace()
+{
+    if (!bRaceOpen || IsRaceFinished())
+    {
+        return false;
+    }
+    const int32 Point = (RaceGate-1)*RaceCenterline.Num()/RaceGateCount;
+    PlaceCarOnCourse(Point);
+    if (bRaceClockRunning)
+    {
+        ++RaceRecoveries;
+        RaceSeconds += RaceRecoveryPenalty;
+        UE_LOG(LogTemp,Display,TEXT("CHILDLIKE RACE RECOVERED BEFORE GATE %d AT %.2f s"),RaceGate,RaceSeconds);
+    }
+    return true;
+}
+
+void UChildlikeToyScene::RefreshRaceGateLights()
+{
+    for (int32 Sector = 0; Sector < RaceGateCount; ++Sector)
+    {
+        const int32 Gate = Sector == 0 ? RaceGateCount : Sector;
+        UMaterialInterface* Finish = IsRaceFinished() || Gate < RaceGate ? RaceGatePassed.Get()
+            : Gate == RaceGate ? RaceGateActive.Get() : RaceGateWaiting.Get();
+        RaceGateLights[Sector*2]->SetMaterial(0,Finish);
+        RaceGateLights[Sector*2+1]->SetMaterial(0,Finish);
+    }
 }
 
 void UChildlikeToyScene::DriveRace(float Dt, double Throttle, double Steering, bool bBrake, bool bAssist)
@@ -302,7 +385,7 @@ void UChildlikeToyScene::DriveRace(float Dt, double Throttle, double Steering, b
     double CurveSpeed = 285.0;
     if (Position.Z < -12.0)
     {
-        ResetRace();
+        RecoverRace();
         return;
     }
     if (bAssist && Throttle > 0.05)
@@ -369,9 +452,13 @@ void UChildlikeToyScene::DriveRace(float Dt, double Throttle, double Steering, b
         RaceSeconds += Dt;
         const int32 Gate = RaceGate * RaceCenterline.Num() / RaceGateCount % RaceCenterline.Num();
         const FVector Direction = (RaceCenterline[(Gate + 1) % RaceCenterline.Num()] - RaceCenterline[Gate]).GetSafeNormal2D();
-        const FVector Difference = Position - RaceCenterline[Gate];
-        if (Difference.SizeSquared2D() < FMath::Square(TrackHalfWidth + 12.0) && (Difference | Direction) >= 0
-            && (Velocity | Direction) >= 12.0)
+        const FVector Center = RaceCenterline[Gate];
+        const double Before = (PreviousRacePosition-Center) | Direction;
+        const double After = (Position-Center) | Direction;
+        const FVector Crossing = Before < 0.0 && After >= 0.0
+            ? FMath::Lerp(PreviousRacePosition,Position,-Before/(After-Before)) : FVector::ZeroVector;
+        if (Before < 0.0 && After >= 0.0 && Crossing.Z >= -4.0 && Crossing.Z < 12.0
+            && FVector::DistSquared2D(Crossing,Center) < FMath::Square(TrackHalfWidth+8.0))
         {
 #if !UE_BUILD_SHIPPING
             UE_LOG(LogTemp, Verbose, TEXT("CHILDLIKE RACE GATE %d AT %.2f s"), RaceGate, RaceSeconds);
@@ -384,8 +471,10 @@ void UChildlikeToyScene::DriveRace(float Dt, double Throttle, double Steering, b
                 RaceLapStartedAt = RaceSeconds;
                 UE_LOG(LogTemp, Display, TEXT("CHILDLIKE RACE LAP %d AT %.2f s (lap %.2f s)"), RaceLaps, RaceSeconds, RaceLastLapSeconds);
             }
+            RefreshRaceGateLights();
         }
     }
+    PreviousRacePosition = Position;
 }
 
 void UChildlikeToyScene::PlaceRaceRemote(const FTransform& Pose, double Throttle, double Steering)

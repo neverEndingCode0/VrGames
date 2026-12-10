@@ -36,7 +36,7 @@ UStaticMeshComponent* AOutdoorParkMode::CreateControlBacking(UTextRenderComponen
         Plate->RegisterComponent();
         return Plate;
     };
-    UStaticMeshComponent* Backing = AddPlate(FVector(-1.15,0,0),FVector(1.5,Width,17),
+    UStaticMeshComponent* Backing = AddPlate(FVector(-1.65,0,0),FVector(1.5,Width,17),
         RideControlColor(bPrimary,false));
     if (bPrimary)
     {
@@ -66,19 +66,47 @@ void AOutdoorParkMode::PositionRideControls()
     {
         return;
     }
-    const FRotator Heading = ViewCamera->GetActorRotation();
+    FRotator Heading = ViewCamera->GetActorRotation();
+    if (FerrisTime >= 0)
+    {
+        Heading.Pitch = 0;
+    }
     const FVector Eye = ViewCamera->GetActorLocation()+FVector(0,0,bWasXR ? ControlEyeHeight : 0);
     const FRotator Facing = (-Heading.Vector()).Rotation();
+    if (bBumperDriving)
+    {
+        // Keep the two panels inside the cockpit, in front of the driver and behind the wheel.
+        ReturnLabel->SetWorldLocationAndRotation(Eye+Heading.RotateVector(FVector(36,-17,-17)),Facing);
+        RideHint->SetWorldLocationAndRotation(Eye+Heading.RotateVector(FVector(36,16,-17)),Facing);
+        ReturnLabel->SetWorldScale3D(FVector(.30));
+        RideHint->SetWorldScale3D(FVector(.30));
+        return;
+    }
     const bool bMounted = bCoasterSeated || ActiveSwing != INDEX_NONE || FerrisTime >= 0
-        || bBumperDriving || bFlightChairSeated || bFlumeRiding || CarouselMountedHorse != INDEX_NONE;
+        || bFlightChairSeated || bFlumeRiding || CarouselMountedHorse != INDEX_NONE || TowerTime >= 0;
     const bool bLower = IsRideInProgress() || (SelectedView == 0 && bAwayFromParkDirectory);
     const double Scale = bMounted ? .45 : bLower ? .78 : 1;
     const double Drop = bLower ? -78 : bMounted ? -29 : -46;
-    const double ReturnSide = CarouselMountedHorse != INDEX_NONE ? 60 : -62;
-    ReturnLabel->SetWorldLocationAndRotation(Eye+Heading.RotateVector(FVector(145,ReturnSide,Drop)*Scale),Facing);
-    RideHint->SetWorldLocationAndRotation(Eye+Heading.RotateVector(FVector(145,36,Drop)*Scale),Facing);
+    double ReturnSide = CarouselMountedHorse != INDEX_NONE ? 60 : -62;
+    double ReturnDrop = Drop;
+    if (FerrisTime >= 0)
+    {
+        // Leave the return target above the seatback and inside the aisle of the moving cabin.
+        ReturnSide = -54;
+        ReturnDrop = -42;
+    }
+    else if (TowerTime >= 0)
+    {
+        // Place the targets above the lap-height grip, outside the center of the view.
+        ReturnSide = -61;
+        ReturnDrop = -34;
+    }
+    ReturnLabel->SetWorldLocationAndRotation(Eye+Heading.RotateVector(FVector(145,ReturnSide,ReturnDrop)*Scale),Facing);
+    const bool bTowerRelease = CanReleaseTower();
+    const double ActionDrop = bTowerRelease ? -26 : Drop;
+    RideHint->SetWorldLocationAndRotation(Eye+Heading.RotateVector(FVector(145,36,ActionDrop)*Scale),Facing);
     ReturnLabel->SetWorldScale3D(FVector(Scale));
-    RideHint->SetWorldScale3D(FVector(Scale));
+    RideHint->SetWorldScale3D(FVector(Scale*(bTowerRelease ? .72 : 1)));
 }
 
 void AOutdoorParkMode::UpdateRideControlVisibility(bool bCompact, bool bReveal, double DeltaSeconds)
@@ -90,15 +118,15 @@ void AOutdoorParkMode::UpdateRideControlVisibility(bool bCompact, bool bReveal, 
     if (bCompact != bRideControlsCompact)
     {
         bRideControlsCompact = bCompact;
-        RideControlsSeconds = bCompact ? 2.5 : 0;
+        RideControlsSeconds = bCompact && TowerTime < 0 ? 2.5 : 0;
         PositionRideControls();
     }
     if (bCompact)
     {
-        RideControlsSeconds = bReveal ? 1.35 : FMath::Max(0.0,RideControlsSeconds-DeltaSeconds);
+        RideControlsSeconds = bReveal ? 1.35 : bBumperDriving ? 0 : FMath::Max(0.0,RideControlsSeconds-DeltaSeconds);
     }
     const bool bShowReturn = !bCompact || RideControlsSeconds > 0;
-    const bool bReleaseWindow = TowerTime >= 8 && TowerTime < 12;
+    const bool bReleaseWindow = CanReleaseTower();
     if (ReturnLabel->IsVisible() != bShowReturn)
     {
         ReturnLabel->SetVisibility(bShowReturn,true);
@@ -128,5 +156,8 @@ void AOutdoorParkMode::UpdateRideControls(APlayerController* PC, float DeltaSeco
         PC->GetViewportSize(Width,Height);
         bReveal |= Height > 0 && PC->GetMousePosition(MouseX,MouseY) && MouseY > Height*.72;
     }
-    UpdateRideControlVisibility(bCompact,bReveal,DeltaSeconds);
+    // These return targets sit above the look-down reveal angle to clear nearby seat geometry.
+    const bool bKeepReturn = (FerrisTime >= 0 || TowerTime >= 0)
+        && bAimingReturn && ReturnLabel && ReturnLabel->IsVisible();
+    UpdateRideControlVisibility(bCompact,bReveal || bKeepReturn,DeltaSeconds);
 }

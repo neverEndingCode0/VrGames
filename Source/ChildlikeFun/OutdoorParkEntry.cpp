@@ -21,11 +21,31 @@ void AOutdoorParkMode::BuildParkEntrance()
     for (double Side : {-1.0,1.0})
     {
         Box(EColor::Concrete, At(-1320,Side*1980,22), {2580,35,29});
-        Box(EColor::Brick, At(-1320,Side*518,24), {2560,21,2});
-        for (int32 Stripe = 0; Stripe < 10; ++Stripe)
+        for (int32 Course = 0; Course < 14; ++Course)
         {
-            const double X = -2370 + Stripe * 178;
-            Box(EColor::Cream, At(X, Side*570,24.1), {101,14,1.5});
+            const double X = -2445+Course*177;
+            Box(EColor::Concrete,At(X,Side*525,24),{174,53,2.4});
+            Box(EColor::Brick,At(X,Side*552,24.5),{174,9,2.4});
+        }
+    }
+    // Two paved thresholds and their drain grilles mark the transition beneath the canopy.
+    for (double X : {-760.0,397.0})
+    {
+        Box(EColor::Concrete,At(X,0,25),{75,1280,3});
+        Box(EColor::Steel,At(X,0,26.2),{12,1245,2});
+        for (int32 Bar = -30; Bar <= 30; ++Bar)
+        {
+            Box(EColor::Concrete,At(X,Bar*20,27.2),{12,3,1});
+        }
+    }
+    for (double X : {-1710.0,-1140.0})
+    {
+        const FVector DirectionTile = At(X,0,24.4);
+        Box(EColor::Concrete,DirectionTile,{150,170,2});
+        Box(EColor::Teal,DirectionTile+FVector(-10,0,.7),{66,12,2});
+        for (double Side : {-1.0,1.0})
+        {
+            Box(EColor::Teal,DirectionTile+FVector(19,15*Side,.7),{43,12,2},FRotator(0,Side*-39,0));
         }
     }
 
@@ -43,8 +63,12 @@ void AOutdoorParkMode::BuildParkEntrance()
         Disk(EColor::Steel, At(-272,Y,421), 34, 7);
         Disk(EColor::IvoryLight, At(-272,Y,416), 29, 5);
     }
-    RoundedBox(EColor::Gold, At(-601,0,555), {59,561,97});
-    Sign(At(-639,0,555), TEXT("童年乐园"));
+    RoundedBox(EColor::Gold, At(-609,0,555), {63,594,151});
+    Sign(At(-645,0,555),TEXT("童年乐园"),FRotator(0,180,0),2.16);
+    for (double Y : {-261.0,261.0})
+    {
+        Form(EForm::Sphere,EColor::IvoryLight,At(-647,Y,555),{13,22,22});
+    }
 
     for (double Side : {-1.0,1.0})
     {
@@ -72,6 +96,11 @@ void AOutdoorParkMode::BuildParkEntrance()
         }
         Box(EColor::Cream, At(-292,Y,195), {10,7,103});
         Sign(At(-294,Y,286), Side < 0 ? TEXT("出口") : TEXT("游客服务"));
+        for (double WindowEdge : {-136.0,136.0})
+        {
+            Box(EColor::Teal,At(-294,Y+WindowEdge,195),{12,10,105});
+        }
+        Box(EColor::IvoryLight,At(-312,Y,243),{7,162,5});
 
         Fence(At(-665,Side*644,23), At(171,Side*644,23), 99);
         Fence(At(-1560,Side*861,23), At(-728,Side*861,23), 99);
@@ -86,6 +115,12 @@ void AOutdoorParkMode::BuildParkEntrance()
             Side < 0 ? 681 : 782, true);
         GardenBed(At(605,Side*1330,5), {589,329}, FRotator(0,12*Side,0),
             Side < 0 ? 904 : 771, false);
+        GardenBed(At(682,Side*874,6),{290,118},FRotator(0,7*Side,0),
+            Side < 0 ? 595 : 596,false);
+        const FVector Waypost = At(691,Side*743,24);
+        Tube(EColor::Teal,Waypost,Waypost+FVector(0,0,192),8);
+        Sign(Waypost+FVector(0,0,181),Side < 0 ? TEXT("喷泉广场") : TEXT("游客服务"),
+            FRotator(0,Side < 0 ? 170 : -170,0),.78);
         PlaceSceneryProp(ParkRoot, TEXT("/Game/RealScenery/Bench/painted_wooden_bench/StaticMeshes/painted_wooden_bench"),
             At(-1816,Side*1130,25), -90*Side, 1.0f);
         for (double X : {-2400.0,-1740.0})

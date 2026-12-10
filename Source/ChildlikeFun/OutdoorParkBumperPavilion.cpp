@@ -1,6 +1,7 @@
 #include "OutdoorParkMode.h"
 #include "OutdoorParkLayout.h"
 #include "SceneryProp.h"
+#include "ProceduralMeshComponent.h"
 
 void AOutdoorParkMode::BuildBumperPavilion(FVector Center)
 {
@@ -11,6 +12,26 @@ void AOutdoorParkMode::BuildBumperPavilion(FVector Center)
         return 524 + 211*(1-FMath::Square(Y/HalfSpan));
     };
     const FRotator Front(0,180,0);
+
+    // One masked panel gives the collector shoes a continuous contact plane.
+    if (auto* Material = LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Materials/BumperContactGrid")))
+    {
+        constexpr double GridZ = OutdoorParkLayout::BumperContactGridZ;
+        const TArray<FVector> Points = {
+            At(-730,-1144,GridZ),At(-730,1144,GridZ),
+            At(730,1144,GridZ),At(730,-1144,GridZ)
+        };
+        const TArray<int32> Indices = {0,1,2,0,2,3};
+        const TArray<FVector> Normals = {FVector::UpVector,FVector::UpVector,FVector::UpVector,FVector::UpVector};
+        const TArray<FVector2D> UV = {{0,0},{0,22.88},{14.6,22.88},{14.6,0}};
+        auto* Grid = NewObject<UProceduralMeshComponent>(this);
+        Grid->SetupAttachment(ParkRoot);
+        Grid->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Grid->SetCastShadow(false);
+        Grid->CreateMeshSection_LinearColor(0,Points,Indices,Normals,UV,{},{},false);
+        Grid->SetMaterial(0,Material);
+        Grid->RegisterComponent();
+    }
 
     // The shallow steel vault and its glazed gable leave the loading side open.
     for (int32 Panel = 0; Panel < 24; ++Panel)

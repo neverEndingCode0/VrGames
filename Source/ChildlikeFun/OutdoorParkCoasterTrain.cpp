@@ -13,27 +13,41 @@ void AOutdoorParkMode::BuildCoasterTrain(double TrackStartX, FVector Station)
         const TCHAR* Slot;
         FLinearColor Color;
         float Roughness;
-        bool bMetal;
+        float Metallic;
+        float Grain;
     };
     const FFinish Finishes[] = {
-        {TEXT("Shell"),{.028f,.143f,.153f},.36f,false},
-        {TEXT("Enamel"),{.43f,.067f,.036f},.37f,false},
-        {TEXT("Ivory"),{.80f,.61f,.37f},.44f,false},
-        {TEXT("Frame"),{.046f,.053f,.062f},.58f,false},
-        {TEXT("Hardware"),{.39f,.42f,.45f},.33f,true},
-        {TEXT("Grip"),{.45f,.48f,.51f},.30f,true},
-        {TEXT("Rubber"),{.026f,.030f,.033f},.81f,false},
-        {TEXT("Cushion"),{.135f,.056f,.039f},.69f,false}
+        {TEXT("Shell"),{.020f,.103f,.110f},.47f,0,.09f},
+        {TEXT("Enamel"),{.286f,.065f,.031f},.49f,0,.08f},
+        {TEXT("Ivory"),{.58f,.43f,.23f},.47f,0,.07f},
+        {TEXT("Frame"),{.034f,.043f,.049f},.55f,0,.16f},
+        {TEXT("Hardware"),{.235f,.26f,.28f},.49f,.80f,.08f},
+        {TEXT("Grip"),{.18f,.195f,.21f},.54f,.84f,.13f},
+        {TEXT("Rubber"),{.024f,.027f,.03f},.83f,0,.20f},
+        {TEXT("Cushion"),{.043f,.038f,.032f},.74f,0,.20f},
+        {TEXT("Guard"),{.31f,.082f,.022f},.67f,0,.19f},
+        {TEXT("Tread"),{.044f,.050f,.052f},.78f,0,.21f}
     };
+    UMaterialInterface* TrainSurface = LoadObject<UMaterialInterface>(nullptr,
+        TEXT("/Game/RealScenery/CoasterTrain/M_CoasterFinish.M_CoasterFinish"));
     TMap<FName,UMaterialInstanceDynamic*> TrainFinishes;
     for (const FFinish& Finish : Finishes)
     {
-        UMaterialInterface* Parent = Finish.bMetal && SteelSurface ? SteelSurface.Get() : Surface.Get();
+        UMaterialInterface* Parent = TrainSurface;
+        if (!Parent)
+        {
+            Parent = Finish.Metallic > 0 && SteelSurface ? SteelSurface.Get() : Surface.Get();
+        }
         if (Parent)
         {
             auto* Material = UMaterialInstanceDynamic::Create(Parent,this);
             Material->SetVectorParameterValue(TEXT("Tint"),Finish.Color);
             Material->SetScalarParameterValue(TEXT("Roughness"),Finish.Roughness);
+            if (TrainSurface)
+            {
+                Material->SetScalarParameterValue(TEXT("Metallic"),Finish.Metallic);
+                Material->SetScalarParameterValue(TEXT("Grain"),Finish.Grain);
+            }
             TrainFinishes.Add(FName(Finish.Slot),Material);
         }
     }
@@ -97,6 +111,7 @@ void AOutdoorParkMode::StartCoaster()
 {
     bCoasterActive = true;
     RideHint->SetText(FText::FromString(TEXT("捏合点亮星轨")));
+    SetRideHintAvailable(false);
     ReturnLabel->SetText(FText::FromString(TEXT("返回站台")));
     UpdateCoaster(0);
 }

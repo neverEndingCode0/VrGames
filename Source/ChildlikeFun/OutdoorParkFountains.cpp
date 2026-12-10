@@ -1,4 +1,5 @@
 #include "OutdoorParkMode.h"
+#include "OutdoorParkLayout.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
 
@@ -20,13 +21,13 @@ struct FFountainMesh
         Colors.Emplace(Phase, 0, 0);
     }
 
-    void AddRing(FVector Center, double Inner, double Outer)
+    void AddRing(FVector Center, double Inner, double Outer, double StartAngle = 0, double EndAngle = UE_DOUBLE_TWO_PI)
     {
         constexpr int32 Sides = 72;
         const int32 Start = Points.Num();
         for (int32 I = 0; I <= Sides; ++I)
         {
-            const double Angle = I * UE_DOUBLE_TWO_PI / Sides;
+            const double Angle = FMath::Lerp(StartAngle,EndAngle,double(I)/Sides);
             const FVector Radial(FMath::Cos(Angle), FMath::Sin(Angle), 0);
             for (const double Radius : {Inner, Outer})
             {
@@ -38,6 +39,36 @@ struct FFountainMesh
                 const int32 A = Start + (I - 1) * 2;
                 Indices.Append({A, A+2, A+3, A, A+3, A+1});
             }
+        }
+    }
+
+    void AddStoneProfile(FVector Center, TArrayView<const FVector2D> Profile)
+    {
+        constexpr int32 Sides = 144;
+        double HeightUV = 0;
+        for (int32 Segment = 1; Segment < Profile.Num(); ++Segment)
+        {
+            const FVector2D From = Profile[Segment-1];
+            const FVector2D To = Profile[Segment];
+            const FVector2D Delta = To-From;
+            const FVector2D Normal = FVector2D(Delta.Y,-Delta.X).GetSafeNormal();
+            const double NextUV = HeightUV + Delta.Size()/100;
+            const int32 Start = Points.Num();
+            for (int32 I = 0; I <= Sides; ++I)
+            {
+                const double Angle = I * UE_DOUBLE_TWO_PI / Sides;
+                const FVector Radial(FMath::Cos(Angle),FMath::Sin(Angle),0);
+                const FVector SurfaceNormal = Radial*Normal.X + FVector::UpVector*Normal.Y;
+                const double Around = Angle * (From.X+To.X) / 200;
+                Vertex(Center+Radial*From.X+FVector(0,0,From.Y),SurfaceNormal,{Around,HeightUV});
+                Vertex(Center+Radial*To.X+FVector(0,0,To.Y),SurfaceNormal,{Around,NextUV});
+                if (I > 0)
+                {
+                    const int32 A = Start + (I-1)*2;
+                    Indices.Append({A,A+3,A+2,A,A+1,A+3});
+                }
+            }
+            HeightUV = NextUV;
         }
     }
 
@@ -66,7 +97,8 @@ struct FFountainMesh
             const FVector At = FMath::Lerp(Start, End, T) + FVector(0,0,Arc) + Across * (Radius * .65 * Wander);
             const FVector Axis = (End - Start + FVector(0,0,4 * Rise * (1 - 2 * T))).GetSafeNormal();
             const FVector Other = FVector::CrossProduct(Axis, Across);
-            const double Width = Radius * (1 + .28 * T + .14 * FMath::Sin(T * 24 + Phase * 4));
+            const double Spread = FMath::SmoothStep(.47,1.0,T);
+            const double Width = Radius * (1-.28*T+.62*Spread+.10*FMath::Sin(T*36+Phase*4));
             for (int32 Side = 0; Side <= Sides; ++Side)
             {
                 const double V = double(Side) / Sides;
@@ -114,34 +146,81 @@ void AOutdoorParkMode::BuildFountain(FVector Center, bool bFlightChairs)
     }
     else
     {
-        Disk(EColor::Concrete, Center + FVector(0,0,62), 620, 60);
-        Disk(EColor::Sand, Center + FVector(0,0,44), 632, 17);
-        Disk(EColor::Concrete, Center + FVector(0,0,98), 139, 56);
-        Disk(EColor::Sand, Center + FVector(0,0,146), 81, 42);
-        Disk(EColor::Cream, Center + FVector(0,0,179), 143, 24);
-        Disk(EColor::Concrete, Center + FVector(0,0,188), 141, 21);
+        Disk(EColor::Concrete, Center + FVector(0,0,62), 616, 60);
+        const FVector2D BasinProfile[] = {
+            {630,26}, {637,30}, {637,37}, {630,43}, {619,48}, {619,81},
+            {625,86}, {631,92}, {631,102}, {626,108}, {618,110}, {605,110},
+            {598,107}, {593,101}, {591,89}
+        };
+        const FVector2D BowlProfile[] = {
+            {114,90}, {111,102}, {96,109}, {89,120}, {86,143},
+            {91,156}, {103,165}, {126,173}, {147,182}, {158,190},
+            {162,198}, {159,203}, {153,204}, {147,201}, {144,194}
+        };
+        FFountainMesh Stone, Paving, PlantingBeds;
+        Stone.AddStoneProfile(Center,BasinProfile);
+        Stone.AddStoneProfile(Center,BowlProfile);
+        constexpr double InlayHeight = OutdoorParkLayout::PlazaPavingHeight+.55;
+        constexpr double SoilHeight = OutdoorParkLayout::PlazaPavingHeight+1.2;
+        Paving.AddRing(Center+FVector(0,0,InlayHeight),677,688);
+        Paving.AddRing(Center+FVector(0,0,InlayHeight),705,712);
+
+        for (int32 Bed = 0; Bed < 8; ++Bed)
+        {
+            const double Middle = (Bed+.46)*UE_DOUBLE_TWO_PI/8;
+            PlantingBeds.AddRing(Center+FVector(0,0,SoilHeight),641,677,Middle-.15,Middle+.15);
+            for (int32 Plant = 0; Plant < 7; ++Plant)
+            {
+                const double Angle = Middle+(Plant-3)*.037+FMath::Sin(Bed*4.3+Plant*1.9)*.011;
+                const double Radius = 657+5*FMath::Sin(Plant*3.1+Bed);
+                Shrub(At(Radius,Angle,SoilHeight),23+(Plant*3+Bed*5)%15);
+            }
+        }
+
+        auto* Masonry = NewObject<UProceduralMeshComponent>(this);
+        Masonry->SetupAttachment(ParkRoot);
+        Masonry->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        if (UMaterialInterface* StoneSurface = ConcreteSurface ? ConcreteSurface.Get() : Surface.Get())
+        {
+            auto* Limestone = UMaterialInstanceDynamic::Create(StoneSurface,Masonry);
+            Limestone->SetVectorParameterValue(TEXT("Tint"),FLinearColor(.47f,.40f,.31f));
+            Limestone->SetScalarParameterValue(TEXT("Roughness"),.78f);
+            auto* Granite = UMaterialInstanceDynamic::Create(StoneSurface,Masonry);
+            Granite->SetVectorParameterValue(TEXT("Tint"),FLinearColor(.22f,.24f,.22f));
+            Granite->SetScalarParameterValue(TEXT("Roughness"),.83f);
+            auto* Soil = UMaterialInstanceDynamic::Create(StoneSurface,Masonry);
+            Soil->SetVectorParameterValue(TEXT("Tint"),FLinearColor(.13f,.088f,.053f));
+            Soil->SetScalarParameterValue(TEXT("Roughness"),.94f);
+            Stone.Apply(Masonry,0,Limestone);
+            Paving.Apply(Masonry,1,Granite);
+            PlantingBeds.Apply(Masonry,2,Soil);
+        }
+        Masonry->RegisterComponent();
+
+        constexpr int32 Tiles = 96;
+        for (int32 I = 0; I < Tiles; ++I)
+        {
+            const double Angle = (I+.5)*UE_DOUBLE_TWO_PI/Tiles;
+            const FRotator Tangent(0,FMath::RadiansToDegrees(Angle)+90,0);
+            const EColor Glaze = I%8 == 1 || I%8 == 6 ? EColor::Blue : EColor::Teal;
+            RoundedBox(Glaze,At(619,Angle,63),{38.7,7,19},Tangent);
+        }
         Pool.AddRing(Center + FVector(0,0,Level), .25, 594);
-        Pool.AddRing(Center + FVector(0,0,199), .25, 129);
+        Pool.AddRing(Center + FVector(0,0,199), .25, 151);
     }
 
-    const double Rim = bFlightChairs ? 1333 : 602;
-    constexpr int32 Blocks = 56;
-    for (int32 I = 0; I < Blocks; ++I)
+    if (bFlightChairs)
     {
-        const double Angle = (I + .5) * UE_DOUBLE_TWO_PI / Blocks;
-        const FRotator Tangent(0, FMath::RadiansToDegrees(Angle) + 90, 0);
-        const FVector Border = At(Rim, Angle, Level);
-        RoundedBox(I % 5 == 0 ? EColor::Sand : EColor::Cream, Border + FVector(0,0,9),
-            {Rim * UE_DOUBLE_TWO_PI/Blocks+.8, bFlightChairs ? 54.0 : 62.0, 16}, Tangent);
-        if (bFlightChairs)
+        constexpr double Rim = 1333;
+        constexpr int32 Blocks = 56;
+        for (int32 I = 0; I < Blocks; ++I)
         {
-            RoundedBox(EColor::Concrete, At(1116, Angle, 85),
-                {1116 * UE_DOUBLE_TWO_PI/Blocks, 29, 14}, Tangent);
-        }
-        else
-        {
-            RoundedBox(EColor::Concrete, Border - FVector(0,0,19),
-                {Rim * UE_DOUBLE_TWO_PI/Blocks+.7, 59, 38}, Tangent);
+            const double Angle = (I + .5) * UE_DOUBLE_TWO_PI / Blocks;
+            const FRotator Tangent(0,FMath::RadiansToDegrees(Angle)+90,0);
+            RoundedBox(I % 5 == 0 ? EColor::Sand : EColor::Cream,At(Rim,Angle,Level+9),
+                {Rim * UE_DOUBLE_TWO_PI/Blocks+.8,54,16},Tangent);
+            RoundedBox(EColor::Concrete,At(1116,Angle,85),
+                {1116 * UE_DOUBLE_TWO_PI/Blocks,29,14},Tangent);
         }
     }
 
@@ -158,8 +237,8 @@ void AOutdoorParkMode::BuildFountain(FVector Center, bool bFlightChairs)
         const FVector Impact = At(CatchRadius, Angle + .031, Level + .4);
         Disk(EColor::Steel, Nozzle - FVector(0,0,3), 12, 5);
         Disk(EColor::Gold, Nozzle + FVector(0,0,1), 5.8, 5.5);
-        Jets.AddJet(Nozzle, Impact, bFlightChairs ? 104 + 37*Phase : 118 + 47*Phase,
-            bFlightChairs ? 3.1 : 3.55, Phase);
+        Jets.AddJet(Nozzle, Impact, bFlightChairs ? 104 + 37*Phase : 114 + 59*Phase,
+            bFlightChairs ? 3.1 : 2.8 + .85*Phase, Phase);
         Wakes.AddWake(Impact + FVector(0,0,.7), bFlightChairs ? 50 : 62, Phase);
     }
     if (!bFlightChairs)
@@ -177,7 +256,13 @@ void AOutdoorParkMode::BuildFountain(FVector Center, bool bFlightChairs)
     Water->SetupAttachment(ParkRoot);
     Water->SetCastShadow(false);
     Water->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    if (WaterSurface)
+    UMaterialInterface* StillWater = bFlightChairs ? nullptr : LoadObject<UMaterialInterface>(nullptr,
+        TEXT("/Game/Materials/ParkWaterEffects/FountainPool"));
+    if (StillWater)
+    {
+        Pool.Apply(Water,0,StillWater);
+    }
+    else if (WaterSurface)
     {
         auto* PoolFinish = UMaterialInstanceDynamic::Create(WaterSurface, Water);
         PoolFinish->SetVectorParameterValue(TEXT("Tint"), FLinearColor(.060f, .27f, .27f));

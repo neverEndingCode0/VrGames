@@ -113,6 +113,7 @@ void AWorkshopPawn::BeginPlay()
     InitializeInterface();
     Trials.LoadRecord();
     LoadJourney();
+    HomeMenuUntil = GetWorld()->GetTimeSeconds() + 8.0;
     SetXRMode(UHeadMountedDisplayFunctionLibrary::IsHeadMountedDisplayEnabled());
 }
 
@@ -518,6 +519,10 @@ void AWorkshopPawn::SetXRMode(bool bEnabled)
     {
         ToggleRaceShortcut();
     }
+    if (UChildlikeToyScene* Toys = ToysFor(this))
+    {
+        ExitTableGame(*Toys);
+    }
     bUsingXR = bEnabled;
     LastViewportPointer.Reset();
     ScreenPointerMovedAt = -1.0;
@@ -604,6 +609,23 @@ void AWorkshopPawn::Tick(float DeltaSeconds)
     {
         return;
     }
+    if (Toys->IsTableGameOpen())
+    {
+        const bool bBowling = Toys->IsBowlingOpen();
+        const int32 Shots = bBowling ? Toys->GetBowlingRolls() : Toys->GetMarbleShots();
+        if (LastTableGameShot != Shots)
+        {
+            LastTableGameShot = Shots;
+            const int32 Score = bBowling ? Toys->GetBowlingLastHit() : Toys->GetMarbleResult();
+            PlayFeedback(Score > 0 ? EFeedback::Progress : EFeedback::Miss,
+                bBowling ? Toys->GetBowlingEntry() : Toys->GetMarbleBoardEntry());
+        }
+        if (!bUsingXR)
+        {
+            UpdatePlayCard(*Toys,DeltaSeconds);
+            return;
+        }
+    }
     if (bControllingRace)
     {
         ApplyViewPitch();
@@ -669,6 +691,8 @@ void AWorkshopPawn::SetupPlayerInputComponent(UInputComponent* Input)
     Input->BindKey(EKeys::Tab, IE_Pressed, this, &AWorkshopPawn::NextCubeFace);
     Input->BindKey(EKeys::E, IE_Pressed, this, &AWorkshopPawn::ConfirmOrGrab);
     Input->BindKey(EKeys::V, IE_Pressed, this, &AWorkshopPawn::ToggleRaceShortcut);
+    Input->BindKey(EKeys::M, IE_Pressed, this, &AWorkshopPawn::ToggleMarbleShortcut);
+    Input->BindKey(EKeys::B, IE_Pressed, this, &AWorkshopPawn::ToggleBowlingShortcut);
     Input->BindKey(EKeys::Escape, IE_Pressed, this, &AWorkshopPawn::ReturnToParkShortcut);
 
     Input->BindKey(EKeys::F, IE_Pressed, this, &AWorkshopPawn::Scramble);
@@ -703,6 +727,8 @@ void AWorkshopPawn::SetupPlayerInputComponent(UInputComponent* Input)
     Input->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &AWorkshopPawn::ClickEmulatorMouse);
     Input->BindTouch(IE_Pressed, this, &AWorkshopPawn::ClickEmulatorTouch);
     Input->BindKey(EKeys::Gamepad_FaceButton_Bottom, IE_Pressed, this, &AWorkshopPawn::ClickInEmulator);
+#else
+    Input->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &AWorkshopPawn::ClickTableGameMouse);
 #endif
 }
 
@@ -881,10 +907,14 @@ void AWorkshopPawn::UpdateHandPickup(UChildlikeToyScene& Toys)
     bLeftHandWasPinching = bLeftPinch;
     const bool bRightPinch = Hands[1].bTracked && Hands[1].bPinching;
     const bool bRightPressed = bRightPinch && !bRightHandWasPinching;
-    if (bControllingRace)
+    if (bControllingRace || Toys.IsTableGameOpen())
     {
         if (bLeftPressed || bRightPressed)
         {
+            if (Toys.IsTableGameOpen())
+            {
+                UpdatePlayCard(Toys,0.0f);
+            }
             ConfirmPlayCard(Toys);
         }
         bRightHandWasPinching = bRightPinch;
@@ -894,7 +924,8 @@ void AWorkshopPawn::UpdateHandPickup(UChildlikeToyScene& Toys)
     if (bLeftPressed && !bRightPressed && HeldToy == INDEX_NONE && !bHoldingBridge)
     {
         UpdatePlayCard(Toys, 0.0f);
-        if (bOverCardControl || BuilderPanel != EBuilderPanel::Closed || AimedAction == EPlayAction::CollectParkStar)
+        if (bOverCardControl || BuilderPanel != EBuilderPanel::Closed || AimedAction == EPlayAction::CollectParkStar
+            || AimedAction == EPlayAction::StartMarbles || AimedAction == EPlayAction::StartBowling || AimedAction == EPlayAction::StartTopChallenge)
         {
             ConfirmPlayCard(Toys);
         }
@@ -931,7 +962,8 @@ void AWorkshopPawn::UpdateHandPickup(UChildlikeToyScene& Toys)
     if (bPressed)
     {
         const int32 Touched = FindTouchedToy(Toys);
-        if (bOverCardControl || AimedAction == EPlayAction::CollectParkStar)
+        if (bOverCardControl || AimedAction == EPlayAction::CollectParkStar
+            || AimedAction == EPlayAction::StartMarbles || AimedAction == EPlayAction::StartBowling || AimedAction == EPlayAction::StartTopChallenge)
         {
             ConfirmPlayCard(Toys);
         }
@@ -1090,6 +1122,11 @@ void AWorkshopPawn::ResetToy()
 {
     if (UChildlikeToyScene* Toys = ToysFor(this))
     {
+        if (Toys->IsTableGameOpen())
+        {
+            ActivatePlayAction(*Toys,Toys->IsBowlingOpen() ? EPlayAction::BowlingReplay : EPlayAction::MarbleReplay,INDEX_NONE);
+            return;
+        }
         if (bControllingRace)
         {
             ActivateRaceAction(*Toys, EPlayAction::RaceReset, INDEX_NONE);
@@ -1206,10 +1243,113 @@ void AWorkshopPawn::ReturnToParkShortcut()
 {
     if (UChildlikeToyScene* Toys = ToysFor(this))
     {
-        if (bUsingXR || bControllingRace)
+        if (bUsingXR || bControllingRace || Toys->IsTableGameOpen())
         {
             ReturnToPark(*Toys);
         }
+    }
+}
+
+void AWorkshopPawn::EnterTableGame(UChildlikeToyScene& Toys, bool bBowling)
+{
+    if (Toys.IsTableGameOpen() || bControllingRace || bJourneyActive || bDesktopYoYo || BuilderPanel != EBuilderPanel::Closed
+        || ChainStage != EChainStage::Closed || Trials.Phase != FWorkshopTrials::EPhase::Free || HeldToy != INDEX_NONE)
+    {
+        return;
+    }
+    TableGameReturnView = GetActorTransform();
+    TableGameReturnCamera = Camera->GetRelativeRotation();
+    const FVector Eye = bBowling ? FVector(211,91,140) : FVector(214,-39,145);
+    const FVector Focus = bBowling ? Toys.GetBowlingEntry()+FVector(44,0,0) : Toys.GetMarbleBoardEntry()+FVector(33,0,0);
+    const FRotator Look = (Focus-Eye).Rotation();
+    if (bUsingXR)
+    {
+        const double Turn = FMath::FindDeltaAngleDegrees(Camera->GetComponentRotation().Yaw,Look.Yaw);
+        SetActorRotation(FRotator(0,GetActorRotation().Yaw+Turn,0));
+        ViewPitch = Look.Pitch-Camera->GetRelativeRotation().Pitch;
+        ApplyViewPitch();
+    }
+    else
+    {
+        Camera->SetWorldRotation(Look);
+        if (auto* Player = Cast<APlayerController>(GetController()))
+        {
+            Player->bShowMouseCursor = true;
+        }
+    }
+    AddActorWorldOffset(Eye-Camera->GetComponentLocation());
+    LastTableGameShot = 0;
+    if (bBowling)
+    {
+        Toys.OpenBowling();
+    }
+    else
+    {
+        Toys.OpenMarbles();
+    }
+    HidePlayCard();
+    PlayCardReadyAt = GetWorld()->GetTimeSeconds()+.45;
+    UE_LOG(LogTemp,Display,TEXT("CHILDLIKE %s ENTERED"),bBowling ? TEXT("BOWLING") : TEXT("MARBLES"));
+}
+
+void AWorkshopPawn::ExitTableGame(UChildlikeToyScene& Toys)
+{
+    if (!Toys.IsTableGameOpen())
+    {
+        return;
+    }
+    Toys.CloseMarbles();
+    Toys.CloseBowling();
+    SetActorTransform(TableGameReturnView);
+    ViewPitch = 0.0;
+    ViewRig->SetRelativeTransform(FTransform::Identity);
+    if (!bUsingXR)
+    {
+        Camera->SetRelativeRotation(TableGameReturnCamera);
+        if (auto* Player = Cast<APlayerController>(GetController()))
+        {
+            Player->bShowMouseCursor = false;
+        }
+    }
+    HidePlayCard();
+}
+
+void AWorkshopPawn::ToggleMarbleShortcut()
+{
+    if (UChildlikeToyScene* Toys = ToysFor(this))
+    {
+        if (Toys->IsTableGameOpen())
+        {
+            ExitTableGame(*Toys);
+        }
+        else
+        {
+            EnterTableGame(*Toys);
+        }
+    }
+}
+
+void AWorkshopPawn::ToggleBowlingShortcut()
+{
+    if (UChildlikeToyScene* Toys = ToysFor(this); !bUsingXR && Toys)
+    {
+        if (Toys->IsBowlingOpen())
+        {
+            ExitTableGame(*Toys);
+        }
+        else if (!Toys->IsTableGameOpen())
+        {
+            EnterTableGame(*Toys,true);
+        }
+    }
+}
+
+void AWorkshopPawn::ClickTableGameMouse()
+{
+    if (UChildlikeToyScene* Toys = ToysFor(this); !bUsingXR && Toys && Toys->IsTableGameOpen())
+    {
+        UpdatePlayCard(*Toys,0.0f);
+        ConfirmPlayCard(*Toys);
     }
 }
 
@@ -1334,6 +1474,31 @@ void AWorkshopGameMode::BeginPlay()
         SmokePhase = 100;
         bRunSmoke = true;
     }
+    if (FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmokeMarbles")))
+    {
+        SmokePhase = 110;
+        bRunSmoke = true;
+    }
+    if (FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmokeTopTarget")))
+    {
+        SmokePhase = 120;
+        bRunSmoke = true;
+    }
+    if (FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmokeCubeGuide")))
+    {
+        SmokePhase = 130;
+        bRunSmoke = true;
+    }
+    if (FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmokeBowling")))
+    {
+        SmokePhase = 150;
+        bRunSmoke = true;
+    }
+    if (FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmokeRacePractice")))
+    {
+        SmokePhase = 140;
+        bRunSmoke = true;
+    }
 #endif
     if (FParse::Param(FCommandLine::Get(), TEXT("ChildlikeSmokeRace")))
     {
@@ -1404,6 +1569,353 @@ void AWorkshopGameMode::Tick(float DeltaSeconds)
     switch (SmokePhase)
     {
 #if WITH_EDITOR
+    case 150:
+        {
+            const APlayerController* Player = GetWorld()->GetFirstPlayerController();
+            AWorkshopPawn* Pawn = Player ? Player->GetPawn<AWorkshopPawn>() : nullptr;
+            if (!Require(Pawn != nullptr,TEXT("bowling has a player pawn")))
+            {
+                return;
+            }
+            const auto AimAt = [&](const FVector& Point)
+            {
+                Pawn->Camera->SetWorldRotation((Point-Pawn->Camera->GetComponentLocation()).Rotation());
+                TGuardValue<bool> UseTrackedAim(Pawn->bUsingXR,true);
+                Pawn->UpdatePlayCard(*Toys,0.0f);
+                Pawn->LastConfirmTime = GetWorld()->GetTimeSeconds()-1.0;
+            };
+            using EAction = AWorkshopPawn::EPlayAction;
+            if (!Toys->IsBowlingOpen())
+            {
+                Pawn->HomeMenuUntil = 0.0;
+                AimAt(Toys->GetBowlingEntry());
+                if (!Require(Pawn->AimedAction == EAction::StartBowling && Pawn->ConfirmPlayCard(*Toys)
+                    && Toys->IsBowlingOpen(),TEXT("the bowling lane can be entered from the home gaze ray")))
+                {
+                    return;
+                }
+            }
+            if (Toys->IsBowlingFinished())
+            {
+                UE_LOG(LogTemp,Display,TEXT("CHILDLIKE BOWLING RESULT %d pins in %d rolls"),
+                    Toys->GetBowlingScore(),Toys->GetBowlingRolls());
+                if (!Require(Toys->GetBowlingScore() >= 6 && Toys->GetBowlingScore() <= 18
+                    && Toys->GetBowlingRolls() >= 3 && Toys->GetBowlingRolls() <= 6
+                    && !Toys->RollBowlingBall(2),TEXT("three racks count physical pins once and close at the result")))
+                {
+                    return;
+                }
+                Pawn->ActivatePlayAction(*Toys,EAction::BowlingReplay,INDEX_NONE);
+                if (!Require(Toys->GetBowlingScore() == 0 && Toys->GetBowlingRack() == 0 && Toys->RollBowlingBall(0),
+                    TEXT("bowling restarts with a full rack")))
+                {
+                    return;
+                }
+                Pawn->ActivatePlayAction(*Toys,EAction::LeaveMarbles,INDEX_NONE);
+                if (!Require(!Toys->IsTableGameOpen() && !Toys->IsBowlingRolling(),TEXT("bowling exits during a live roll")))
+                {
+                    return;
+                }
+                UE_LOG(LogTemp,Display,TEXT("CHILDLIKE BOWLING SMOKE PASSED"));
+                FPlatformMisc::RequestExitWithStatus(false,0);
+                bRunSmoke = false;
+                break;
+            }
+            if (!Toys->IsBowlingRolling())
+            {
+                constexpr int32 Lanes[] = {2,0,4,1,3,2};
+                const int32 Lane = Lanes[Toys->GetBowlingRolls()];
+                AimAt(Toys->GetBowlingLaunchPoint(Lane));
+                if (!Require(Pawn->AimedAction == EAction::BowlingRoll && Pawn->AimedActionToy == Lane
+                    && Pawn->ConfirmPlayCard(*Toys) && !Toys->RollBowlingBall(Lane),
+                    TEXT("gaze rolls only from the selected mark and rejects duplicate input")))
+                {
+                    return;
+                }
+            }
+            Require(SmokeTime < 35.0f,TEXT("all three bowling racks reach a result"));
+            break;
+        }
+    case 140:
+        Toys->OpenRace();
+        Toys->SetRacePractice(true);
+        if (Require(Toys->GetRaceTargetLaps() == 1 && !Toys->IsRaceFinished(),TEXT("single-lap practice starts ready")))
+        {
+            Advance();
+        }
+        break;
+    case 141:
+        Toys->DriveRace(DeltaSeconds,1.0,0.0,false,true);
+        if (SmokeTime >= 8.0f)
+        {
+            const double Before = Toys->GetRaceSeconds();
+            if (!Require(Before > 6.0 && Toys->RecoverRace() && Toys->GetRaceRecoveries() == 1
+                && FMath::IsNearlyEqual(Toys->GetRaceSeconds(),Before+Toys->RaceRecoveryPenalty,.001),
+                TEXT("recovery keeps the running clock and adds the time penalty")))
+            {
+                return;
+            }
+            Advance();
+        }
+        break;
+    case 142:
+        Toys->DriveRace(DeltaSeconds,1.0,0.0,false,true);
+        if (Toys->IsRaceFinished())
+        {
+            if (!Require(Toys->GetRaceLaps() == 1 && Toys->GetRaceRecoveries() == 1 && !Toys->RecoverRace(),
+                TEXT("practice finishes after one lap and recovery cannot change the result")))
+            {
+                return;
+            }
+            Toys->SetRacePractice(false);
+            if (!Require(Toys->GetRaceTargetLaps() == Toys->RaceLapGoal && Toys->GetRaceSeconds() == 0.0
+                && Toys->GetRaceRecoveries() == 0,TEXT("timed mode resets the practice state")))
+            {
+                return;
+            }
+            Toys->CloseRace();
+            UE_LOG(LogTemp,Display,TEXT("CHILDLIKE RACE PRACTICE SMOKE PASSED"));
+            bRunSmoke = false;
+            FPlatformMisc::RequestExitWithStatus(false,0);
+        }
+        else
+        {
+            Require(SmokeTime < 60.0f,TEXT("a recovered car can cross the remaining gates"));
+        }
+        break;
+    case 130:
+        Toys->StartCubePractice(3);
+        Advance();
+        break;
+    case 131:
+        if (!Toys->IsCubeTurning())
+        {
+            if (!Require(Toys->GetCubePracticeHint() == FIntPoint(4,1) && Toys->GetCubeMoves() == 0,
+                TEXT("the three-step practice starts with a usable inverse hint")))
+            {
+                return;
+            }
+            Toys->TurnCube(1,-1);
+            Advance();
+        }
+        break;
+    case 132:
+        if (!Toys->IsCubeTurning())
+        {
+            if (!Require(Toys->GetCubePracticeHint() == FIntPoint(1,1) && Toys->GetCubePracticeRemaining() == 4,
+                TEXT("an unexpected move stays playable and the next hint reverses it")))
+            {
+                return;
+            }
+            Toys->UndoCubeTurn();
+            Advance();
+        }
+        break;
+    case 133:
+        if (!Toys->IsCubeTurning())
+        {
+            if (!Require(Toys->GetCubePracticeHint() == FIntPoint(4,1) && Toys->GetCubePracticeRemaining() == 3,
+                TEXT("undo restores the previous lesson step")))
+            {
+                return;
+            }
+            Advance();
+        }
+        break;
+    case 134:
+    case 135:
+        if (!Toys->IsCubeTurning())
+        {
+            if (Toys->IsCubePracticeComplete())
+            {
+                if (!Require(Toys->IsCubeSolved() && Toys->GetCubeMoves() == (SmokePhase == 134 ? 3 : 5),
+                    TEXT("following the lesson solves all six faces in the advertised moves")))
+                {
+                    return;
+                }
+                if (SmokePhase == 134)
+                {
+                    Toys->StartCubePractice(5);
+                    Advance();
+                    break;
+                }
+                UE_LOG(LogTemp,Display,TEXT("CHILDLIKE CUBE GUIDE SMOKE PASSED"));
+                bRunSmoke = false;
+                FPlatformMisc::RequestExitWithStatus(false,0);
+                return;
+            }
+            const FIntPoint Hint = Toys->GetCubePracticeHint();
+            if (!Require(Hint.X != INDEX_NONE && SmokeTime < 5.0f,TEXT("the next cue appears as each layer settles")))
+            {
+                return;
+            }
+            Toys->TurnCube(Hint.X,Hint.Y);
+        }
+        break;
+    case 120:
+    case 121:
+    case 122:
+    case 123:
+    case 124:
+        {
+            const APlayerController* Player = GetWorld()->GetFirstPlayerController();
+            AWorkshopPawn* Pawn = Player ? Player->GetPawn<AWorkshopPawn>() : nullptr;
+            if (!Require(Pawn != nullptr,TEXT("the top challenge has a player pawn")))
+            {
+                return;
+            }
+            const FVector Center = Toys->GetTopTargetCenter();
+            const auto ReleaseAt = [&](double Lateral)
+            {
+                const FTransform Grip(FQuat::Identity,Center+FVector(0,Lateral,11.8));
+                Toys->Grab(1,Grip);
+                Toys->LetGo(1,Grip,FVector::ZeroVector,FVector(0,0,70));
+            };
+            using EAction = AWorkshopPawn::EPlayAction;
+            using EPhase = FWorkshopTrials::EPhase;
+            if (SmokePhase == 120)
+            {
+                Pawn->HomeMenuUntil = 0.0;
+                Pawn->Camera->SetWorldRotation((Center-Pawn->Camera->GetComponentLocation()).Rotation());
+                Pawn->UpdatePlayCard(*Toys,0.0f);
+                if (!Require(Pawn->AimedAction == EAction::StartTopChallenge && Pawn->ConfirmPlayCard(*Toys)
+                    && Pawn->Trials.IsStandaloneTop(),TEXT("the outer ring can launch a standalone top challenge")))
+                {
+                    return;
+                }
+                ReleaseAt(14.0);
+                Advance();
+                break;
+            }
+            Pawn->UpdateTrial(*Toys,DeltaSeconds);
+            if (SmokePhase == 121 && SmokeTime >= 2.6)
+            {
+                if (!Require(Pawn->Trials.Phase == EPhase::Playing && Pawn->Trials.GetSpinTime() == 0.0f
+                    && Toys->IsTopSpinningOnTable(),TEXT("spinning outside the target does not count")))
+                {
+                    return;
+                }
+                ReleaseAt(7.0);
+                Advance();
+            }
+            else if (SmokePhase == 122 && Pawn->Trials.Phase == EPhase::Cleared)
+            {
+                Pawn->ActivatePlayAction(*Toys,EAction::StartTopChallenge,1);
+                ReleaseAt(7.0);
+                Advance();
+            }
+            else if (SmokePhase == 123 && SmokeTime >= 2.6)
+            {
+                if (!Require(Pawn->Trials.Phase == EPhase::Playing && Pawn->Trials.GetSpinTime() == 0.0f
+                    && Toys->IsTopSpinningOnTable(),TEXT("precision mode rejects the outer part of the target")))
+                {
+                    return;
+                }
+                ReleaseAt(0.0);
+                Advance();
+            }
+            else if (SmokePhase == 124 && Pawn->Trials.Phase == EPhase::Cleared)
+            {
+                Pawn->ActivatePlayAction(*Toys,EAction::LeaveTrials,INDEX_NONE);
+                if (!Require(Pawn->Trials.Phase == EPhase::Free && !Pawn->Trials.IsStandaloneTop(),
+                    TEXT("leaving the top challenge restores free play")))
+                {
+                    return;
+                }
+                UE_LOG(LogTemp,Display,TEXT("CHILDLIKE TOP TARGET SMOKE PASSED"));
+                bRunSmoke = false;
+                FPlatformMisc::RequestExitWithStatus(false,0);
+                return;
+            }
+            Require(SmokeTime < 8.0f,TEXT("the top settles within the challenge window"));
+            break;
+        }
+    case 110:
+        {
+            const APlayerController* Player = GetWorld()->GetFirstPlayerController();
+            AWorkshopPawn* Pawn = Player ? Player->GetPawn<AWorkshopPawn>() : nullptr;
+            if (!Require(Pawn != nullptr,TEXT("marbles has a player pawn")))
+            {
+                return;
+            }
+            const auto AimAt = [&](const FVector& Point)
+            {
+                Pawn->Camera->SetWorldRotation((Point-Pawn->Camera->GetComponentLocation()).Rotation());
+                TGuardValue<bool> UseTrackedAim(Pawn->bUsingXR,true);
+                Pawn->UpdatePlayCard(*Toys,0.0f);
+                Pawn->LastConfirmTime = GetWorld()->GetTimeSeconds() - 1.0;
+            };
+            using EAction = AWorkshopPawn::EPlayAction;
+            if (!Toys->IsMarbleOpen())
+            {
+                Pawn->HomeMenuUntil = 0.0;
+                AimAt(Toys->GetMarbleBoardEntry());
+                if (!Require(Pawn->AimedAction == EAction::StartMarbles && Pawn->ConfirmPlayCard(*Toys)
+                    && Toys->IsMarbleOpen(),TEXT("the wooden board can be selected from the home gaze ray")))
+                {
+                    return;
+                }
+            }
+            if (Toys->GetMarbleShots() == Toys->MarbleShotLimit)
+            {
+                if (!Require(Toys->GetMarbleScore() >= 9 && !Toys->ReleaseMarble(2),
+                    TEXT("five physical releases score and finish the game")))
+                {
+                    return;
+                }
+                Pawn->ActivatePlayAction(*Toys,EAction::MarbleReplay,INDEX_NONE);
+                if (!Require(Toys->GetMarbleShots() == 0 && Toys->GetMarbleScore() == 0,
+                    TEXT("replay resets the score and restores the launch positions")))
+                {
+                    return;
+                }
+                Pawn->ActivatePlayAction(*Toys,EAction::MarbleMode,INDEX_NONE);
+                if (!Require(Toys->IsMarbleObstacleMode() && Toys->ReleaseMarble(2),
+                    TEXT("moving obstacle mode accepts a ball after a restart")))
+                {
+                    return;
+                }
+                Advance();
+                break;
+            }
+            if (!Toys->IsMarbleRolling())
+            {
+                constexpr int32 Lanes[] = {2,0,4,1,3};
+                const int32 Lane = Lanes[Toys->GetMarbleShots()];
+                AimAt(Toys->GetMarbleLaunchPoint(Lane));
+                if (!Require(Pawn->AimedAction == EAction::MarbleRelease && Pawn->AimedActionToy == Lane
+                    && Pawn->ConfirmPlayCard(*Toys) && Toys->IsMarbleRolling() && !Toys->ReleaseMarble(Lane),
+                    TEXT("gaze release fires only the selected lane and rejects duplicate input")))
+                {
+                    return;
+                }
+            }
+            Require(SmokeTime < 45.0f,TEXT("marbles completes within the shot timeout"));
+            break;
+        }
+    case 111:
+        if (Toys->GetMarbleShots() == 1)
+        {
+            const APlayerController* Player = GetWorld()->GetFirstPlayerController();
+            AWorkshopPawn* Pawn = Player ? Player->GetPawn<AWorkshopPawn>() : nullptr;
+            if (!Require(Pawn && Toys->ReleaseMarble(2),TEXT("the next shot is ready after the obstacle run")))
+            {
+                return;
+            }
+            Pawn->ActivatePlayAction(*Toys,AWorkshopPawn::EPlayAction::LeaveMarbles,INDEX_NONE);
+            if (!Require(!Toys->IsMarbleOpen() && !Toys->IsMarbleRolling(),TEXT("exit cancels a live ball")))
+            {
+                return;
+            }
+            UE_LOG(LogTemp,Display,TEXT("CHILDLIKE MARBLES SMOKE PASSED"));
+            FPlatformMisc::RequestExitWithStatus(false,0);
+            bRunSmoke = false;
+        }
+        else
+        {
+            Require(SmokeTime < 8.0f,TEXT("the obstacle shot settles or times out cleanly"));
+        }
+        break;
     case 100:
         {
             const APlayerController* PC = GetWorld()->GetFirstPlayerController();
@@ -2018,6 +2530,31 @@ void AWorkshopGameMode::Tick(float DeltaSeconds)
             }
             using EAction = AWorkshopPawn::EPlayAction;
             const FRotator HomeView = Pawn->Camera->GetRelativeRotation();
+            Pawn->HomeMenuUntil = 0.0;
+            Pawn->UpdatePlayCard(*Toys, 0.0f);
+            if (!Require(Pawn->PlayCardLayout == AWorkshopPawn::EPlayCardLayout::HomeTab
+                && Pawn->CardTitle->bHiddenInGame && Pawn->CardButtons[1]->bHiddenInGame,
+                TEXT("the idle home menu collapses to a single launcher")))
+            {
+                return;
+            }
+            const FTransform HomeLauncher = Pawn->PlayCard->GetComponentTransform();
+            Pawn->Camera->SetRelativeRotation(FRotator(-55,-45,0));
+            Pawn->UpdatePlayCard(*Toys, 0.0f);
+            if (!Require(Pawn->PlayCard->GetComponentTransform().Equals(HomeLauncher,.01),
+                TEXT("looking away from the home launcher does not move it")))
+            {
+                return;
+            }
+            Pawn->Camera->SetWorldRotation((Pawn->CardButtons[0]->GetComponentLocation()
+                - Pawn->Camera->GetComponentLocation()).Rotation());
+            Pawn->UpdatePlayCard(*Toys, 0.0f);
+            if (!Require(Pawn->AimedAction == EAction::OpenHomeMenu && Pawn->ConfirmPlayCard(*Toys),
+                TEXT("the collapsed home menu can be reopened by aiming and confirming")))
+            {
+                return;
+            }
+            Pawn->Camera->SetRelativeRotation(HomeView);
             Pawn->UpdatePlayCard(*Toys, 0.0f);
             {
                 TGuardValue<uint8> ParkStars(Pawn->Journey->ParkStars, uint8(0));
@@ -2057,6 +2594,7 @@ void AWorkshopGameMode::Tick(float DeltaSeconds)
             }
             Pawn->Camera->SetWorldRotation((Pawn->CardButtons[4]->GetComponentLocation()
                 - Pawn->Camera->GetComponentLocation()).Rotation());
+            Pawn->LastConfirmTime = GetWorld()->GetTimeSeconds() - 1.0;
             Pawn->Hands[0].bTracked = Pawn->Hands[0].bPinching = true;
             Pawn->UpdateHandPickup(*Toys);
             if (!Require(Pawn->BuilderPanel == AWorkshopPawn::EBuilderPanel::ShowcasePicker,

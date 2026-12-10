@@ -98,6 +98,8 @@ void UChildlikeToyScene::Build(bool bPreview, bool bPicoLighting)
     {
         SetContactMaterial(CollisionBox({0, 0, -4}, {650, 650, 4}, true), 0.52f, 0.11f);
         BuildWorkshopBackdrop();
+        BuildMarbleBoard();
+        BuildBowling();
     }
     BuildYoYo();
     BuildTop();
@@ -115,6 +117,7 @@ void UChildlikeToyScene::Build(bool bPreview, bool bPicoLighting)
         Reset(Index);
     }
     BuildCarGates();
+    BuildTopTarget();
     BuildChain();
 }
 
@@ -131,6 +134,9 @@ void UChildlikeToyScene::ResetCubePuzzle()
 {
     CubeQueue.Reset();
     CubeHistory.Reset();
+    CubePracticePath.Reset();
+    bCubePractice = false;
+    DrawCubePracticeArrow(FIntPoint(INDEX_NONE,0));
     ActiveTurn = FIntPoint(-1, 0);
     CubeMoves = 0;
     CubeScrambleTurns = 0;
@@ -201,6 +207,8 @@ void UChildlikeToyScene::TickComponent(float Dt, ELevelTick TickType, FActorComp
         SyncBuiltDominoes();
     }
     UpdateShowcase(Dt);
+    UpdateMarbles(Dt);
+    UpdateBowling(Dt);
 }
 
 FVector UChildlikeToyScene::GetToyCenter(int32 Index) const
@@ -250,6 +258,30 @@ void UChildlikeToyScene::UndoCubeTurn()
     }
 }
 
+void UChildlikeToyScene::StartCubePractice(int32 Steps)
+{
+    if (IsCubeTurning())
+    {
+        return;
+    }
+    const FIntPoint Opening[] = {{4,1},{1,-1},{4,-1},{1,1},{4,1}};
+    ResetCubePuzzle();
+    bCubePractice = true;
+    CubeScrambleTurns = FMath::Clamp(Steps,2,UE_ARRAY_COUNT(Opening));
+    for (int32 Index = 0; Index < CubeScrambleTurns; ++Index)
+    {
+        const FIntPoint Move = Opening[Index];
+        CubePracticePath.Emplace(Move.X,-Move.Y);
+        TurnCube(Move.X,Move.Y);
+    }
+}
+
+FIntPoint UChildlikeToyScene::GetCubePracticeHint() const
+{
+    return bCubePractice && CubeScrambleTurns == 0 && !CubePracticePath.IsEmpty()
+        ? CubePracticePath.Last() : FIntPoint(INDEX_NONE,0);
+}
+
 void UChildlikeToyScene::UpdateCube(float Dt)
 {
     if (DragFace != INDEX_NONE)
@@ -270,6 +302,15 @@ void UChildlikeToyScene::UpdateCube(float Dt)
                 }
                 DrawCubeTurnLight(CubePulseFace, 0.0f, FMath::Max(0.0f, 1.0f - CubePulseTime / PulseLength));
             }
+            if (CubePulseFace == INDEX_NONE)
+            {
+                const FIntPoint Hint = GetCubePracticeHint();
+                if (Hint != CubeDrawnHint)
+                {
+                    DrawCubeTurnLight(Hint.X,0.0f,.54f);
+                    DrawCubePracticeArrow(Hint);
+                }
+            }
             return;
         }
         ActiveTurn = CubeQueue[0];
@@ -278,6 +319,8 @@ void UChildlikeToyScene::UpdateCube(float Dt)
         TurnDuration = TurnTime;
         bSettlingCubeTurn = false;
     }
+
+    DrawCubePracticeArrow(FIntPoint(INDEX_NONE,0));
 
     TurnElapsed += Dt;
     const float Fraction = FMath::Clamp(TurnElapsed / TurnDuration, 0.0f, 1.0f);
@@ -290,6 +333,18 @@ void UChildlikeToyScene::UpdateCube(float Dt)
     {
         CubePulseFace = ActiveTurn.X;
         CubePulseTime = ActiveTurn.Y == 0 ? 0.16f : 0.0f;
+        if (bCubePractice && CubeScrambleTurns == 0 && ActiveTurn.Y != 0)
+        {
+            // Keep a route back to the solved state even after an unexpected move or undo.
+            if (!CubePracticePath.IsEmpty() && CubePracticePath.Last() == ActiveTurn)
+            {
+                CubePracticePath.Pop(EAllowShrinking::No);
+            }
+            else
+            {
+                CubePracticePath.Emplace(ActiveTurn.X,-ActiveTurn.Y);
+            }
+        }
         if (CubeScrambleTurns > 0)
         {
             --CubeScrambleTurns;
@@ -305,6 +360,39 @@ void UChildlikeToyScene::UpdateCube(float Dt)
             ++CubeMoves;
         }
         ActiveTurn = FIntPoint(INDEX_NONE, 0);
+        if (bCubePractice && CubeScrambleTurns == 0 && IsCubeSolved())
+        {
+            CubePracticePath.Reset();
+        }
+    }
+}
+
+void UChildlikeToyScene::DrawCubePracticeArrow(FIntPoint Hint)
+{
+    if (CubeDrawnHint == Hint)
+    {
+        return;
+    }
+    CubeDrawnHint = Hint;
+    for (const auto& Part : CubePracticeArrow)
+    {
+        Part->SetHiddenInGame(Hint.X == INDEX_NONE);
+    }
+    if (Hint.X == INDEX_NONE)
+    {
+        return;
+    }
+    const FVector Normal = CubeAxis(Hint.X);
+    const FVector Across = Hint.X / 2 == 2 ? -FVector::ForwardVector : FVector::UpVector;
+    const FVector Along = FVector::CrossProduct(Normal,Across)*Hint.Y;
+    const FVector Tip = Normal*7.74+Across*4.52+Along*2.6;
+    const FVector Starts[] = {Tip-Along*4.9,Tip-Along*2.0+Across*1.18,Tip-Along*2.0-Across*1.18};
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(CubePracticeArrow); ++Index)
+    {
+        const FVector Span = Tip-Starts[Index];
+        auto* Part = CubePracticeArrow[Index].Get();
+        Part->SetRelativeLocationAndRotation((Starts[Index]+Tip)*.5,Span.Rotation());
+        Part->SetRelativeScale3D(FVector(Span.Size(),.55,.55)/100.0);
     }
 }
 
@@ -420,6 +508,7 @@ bool UChildlikeToyScene::BeginCubeDrag(FVector Finger, FVector Sweep)
     DragAngle = DragTargetAngle = DragAngularSpeed = 0;
     if (DragFace != INDEX_NONE)
     {
+        DrawCubePracticeArrow(FIntPoint(INDEX_NONE,0));
         DrawCubeTurnLight(DragFace, 0.0f, 0.56f);
     }
     return DragFace != INDEX_NONE;

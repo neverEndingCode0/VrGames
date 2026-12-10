@@ -4,10 +4,8 @@ from pathlib import Path
 import unreal
 
 
-folder = Path(unreal.Paths.project_dir()) / "Saved" / "CoasterTrain"
-destination = "/Game/RealScenery/CoasterTrain"
-asset_tools = unreal.AssetToolsHelpers.get_asset_tools()
-for name in ("CoasterTrainBody", "CoasterRestraint"):
+def import_ride_mesh(folder, destination, name):
+    asset_tools = unreal.AssetToolsHelpers.get_asset_tools()
     task = unreal.AssetImportTask()
     task.filename = str(folder / f"{name}.fbx")
     task.destination_path = destination
@@ -35,4 +33,15 @@ for name in ("CoasterTrainBody", "CoasterRestraint"):
         raise RuntimeError(f"Unreal did not import {name}: {task.get_editor_property('imported_object_paths')}")
     bounds = mesh.get_bounds()
     slots = [str(slot.get_editor_property("material_slot_name")) for slot in mesh.static_materials]
-    unreal.log(f"CHILDLIKE COASTER MESH {name} {bounds.origin} {bounds.box_extent} {slots}")
+    unreal.log(f"CHILDLIKE RIDE MESH {name} {bounds.origin} {bounds.box_extent} {slots}")
+    return mesh
+
+
+def main():
+    folder = Path(unreal.Paths.project_dir()) / "Saved" / "CoasterTrain"
+    for name in ("CoasterTrainBody", "CoasterRestraint"):
+        import_ride_mesh(folder, "/Game/RealScenery/CoasterTrain", name)
+
+
+if __name__ == "__main__":
+    main()

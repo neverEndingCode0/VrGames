@@ -61,14 +61,14 @@ void AWorkshopPawn::BeginEmulatorHandMotion()
     bSimulatingHands = true;
 }
 
-void AWorkshopPawn::PlayHeldToyFromGaze(UChildlikeToyScene& Toys, int32 Direction)
+void AWorkshopPawn::PlayHeldToyFromGaze(UChildlikeToyScene& Toys, int32 Direction, TOptional<FVector> TopSurface)
 {
     if (HeldToy == INDEX_NONE || !HandMovements.IsEmpty())
     {
         return;
     }
     BeginEmulatorHandMotion();
-    SimulateToyMotion(Toys, Direction);
+    SimulateToyMotion(Toys, Direction, TopSurface);
     if (!HandMovements.IsEmpty())
     {
         UE_LOG(LogTemp, Display, TEXT("CHILDLIKE WINDOW GAZE PLAY TOY %d"), HeldToy);
@@ -256,7 +256,7 @@ void AWorkshopPawn::QueueSimulatorMove(int32 Hand, FVector Pinch, FQuat Rotation
     HandMovements.Add({FTransform(Rotation, Pinch), Seconds, Hand, OnArrival});
 }
 
-void AWorkshopPawn::SimulateToyMotion(UChildlikeToyScene& Toys, int32 Direction)
+void AWorkshopPawn::SimulateToyMotion(UChildlikeToyScene& Toys, int32 Direction, TOptional<FVector> TopSurface)
 {
     const FTransform Right = Grips[1].Pose;
     const FQuat Rotation = Right.GetRotation();
@@ -291,7 +291,7 @@ void AWorkshopPawn::SimulateToyMotion(UChildlikeToyScene& Toys, int32 Direction)
     else if (HeldToy == 1)
     {
         PressAction();
-        const FVector Spindle = Toys.TabletopPlacement(1) + FVector(0, 0, 11.8);
+        const FVector Spindle = TopSurface.Get(Toys.TabletopPlacement(1)) + FVector(0, 0, 11.8);
         const bool bSlow = Direction == 2;
         const double TurnDirection = Direction < 0 ? -1.0 : 1.0;
         const FQuat Ready = FQuat(FVector::UpVector, TurnDirection * (bSlow ? -0.55 : -0.78)) * Rotation;

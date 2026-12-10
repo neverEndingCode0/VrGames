@@ -12,6 +12,7 @@ class USceneComponent;
 class UStaticMesh;
 class UTextureCube;
 class UStaticMeshComponent;
+class UTextRenderComponent;
 class UInstancedStaticMeshComponent;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
@@ -48,6 +49,36 @@ public:
     FVector GetParkStarCenter(int32 Index) const;
     int32 FindParkStar(const FVector& Origin, const FVector& Direction, uint8 Collected, double MaxDepth) const;
     void UpdateParkDisplay(bool bShow, uint8 Collected, int32 Focused = INDEX_NONE);
+    static constexpr int32 MarbleLaneCount = 5;
+    static constexpr int32 MarbleShotLimit = 5;
+    bool IsTableGameOpen() const { return IsMarbleOpen() || IsBowlingOpen(); }
+    static constexpr int32 BowlingLaneCount = 5;
+    static constexpr int32 BowlingPinCount = 6;
+    static constexpr int32 BowlingRackCount = 3;
+    static FVector GetBowlingEntry();
+    FVector GetBowlingLaunchPoint(int32 Lane) const;
+    void OpenBowling();
+    void CloseBowling();
+    bool RollBowlingBall(int32 Lane);
+    bool IsBowlingOpen() const { return bBowlingOpen; }
+    bool IsBowlingRolling() const { return bBowlingRolling; }
+    int32 GetBowlingRolls() const { return BowlingRolls; }
+    int32 GetBowlingRack() const { return BowlingRack; }
+    int32 GetBowlingScore() const { return BowlingScore; }
+    int32 GetBowlingLastHit() const { return BowlingLastHit; }
+    bool IsBowlingFinished() const { return BowlingRack == BowlingRackCount; }
+    static FVector GetMarbleBoardEntry();
+    FVector GetMarbleLaunchPoint(int32 Lane) const;
+    void OpenMarbles();
+    void CloseMarbles();
+    bool ReleaseMarble(int32 Lane);
+    void SetMarbleObstacleMode(bool bEnabled);
+    bool IsMarbleObstacleMode() const { return bMarbleObstacleMode; }
+    bool IsMarbleOpen() const { return bMarbleOpen; }
+    bool IsMarbleRolling() const { return bMarbleRolling; }
+    int32 GetMarbleShots() const { return MarbleShots; }
+    int32 GetMarbleScore() const { return MarbleScore; }
+    int32 GetMarbleResult() const { return MarbleResult; }
 
     void Grab(int32 Index, const FTransform& Grip, bool bKeepPose = false);
     void MoveGrip(int32 Index, const FTransform& Grip, FVector Velocity, double FingerRoll = 0.0);
@@ -75,6 +106,11 @@ public:
     FTransform GetRestGrip(int32 Index, const FQuat& HandRotation) const;
     void TurnCube(int32 Face, int32 Direction);
     void ScrambleCube(int32 TurnCount = 14);
+    void StartCubePractice(int32 Steps = 3);
+    FIntPoint GetCubePracticeHint() const;
+    bool IsCubePracticeActive() const { return bCubePractice; }
+    bool IsCubePracticeComplete() const { return bCubePractice && CubePracticePath.IsEmpty() && !IsCubeTurning(); }
+    int32 GetCubePracticeRemaining() const { return CubePracticePath.Num(); }
     void UndoCubeTurn();
     bool CanUndoCubeTurn() const { return !IsCubeTurning() && !CubeHistory.IsEmpty(); }
 
@@ -83,6 +119,11 @@ public:
     FVector GetTopAxis() const;
     float GetTopRPM() const;
     bool IsTopSpinningOnTable() const;
+    static FVector GetTopTargetCenter();
+    static constexpr double TopTargetRadius = 10.0;
+    static constexpr double TopPrecisionRadius = 5.0;
+    bool IsTopInTarget(bool bPrecision) const;
+    void ShowTopTarget(bool bVisible, bool bPrecision, float Progress);
     float GetCarSpeed() const;
     FVector GetCarLocation() const;
     FTransform GetCarPose() const;
@@ -94,15 +135,20 @@ public:
     void OpenRace();
     void CloseRace();
     void ResetRace();
+    void SetRacePractice(bool bPractice);
+    bool RecoverRace();
     void DriveRace(float Dt, double Throttle, double Steering, bool bBrake, bool bAssist);
     void PlaceRaceRemote(const FTransform& Pose, double Throttle, double Steering);
     bool IsRaceOpen() const { return bRaceOpen; }
-    bool IsRaceFinished() const { return RaceLaps == RaceLapGoal; }
+    bool IsRaceFinished() const { return RaceLaps == RaceTargetLaps; }
     int32 GetRaceLaps() const { return RaceLaps; }
     double GetRaceSeconds() const { return RaceSeconds; }
     double GetRaceLastLapSeconds() const { return RaceLastLapSeconds; }
     bool DidRaceUseAssist() const { return bRaceUsedAssist; }
     static constexpr int32 RaceLapGoal = 3;
+    int32 GetRaceTargetLaps() const { return RaceTargetLaps; }
+    int32 GetRaceRecoveries() const { return RaceRecoveries; }
+    static constexpr double RaceRecoveryPenalty = 3.0;
     static FVector GetRaceView();
     static FVector GetRaceCenter();
     void StageCarForTrial(bool bReverse = false, double StartOffset = 24.0);
@@ -199,11 +245,17 @@ private:
     void SetContactMaterial(UPrimitiveComponent* Body, float Friction, float Restitution);
     void BuildTable();
     void BuildWorkshopBackdrop();
+    void BuildBowling();
+    void ResetBowlingPins();
+    void UpdateBowling(float Dt);
+    void BuildMarbleBoard();
+    void UpdateMarbles(float Dt);
     void BuildParkStars();
     void BuildTabletop(UMaterialInterface* Wood);
     void BuildLighting(bool bPicoLighting);
     void BuildYoYo();
     void BuildTop();
+    void BuildTopTarget();
     void BuildCar();
     void BuildRaceCourse();
     void SetRaceVisible(bool bVisible);
@@ -231,7 +283,7 @@ private:
                             USceneComponent* Parent = nullptr, UMaterialInterface* Enamel = nullptr,
                             UMaterialInterface* Gold = nullptr);
     void StartShowcaseTrack(FShowcaseTrack& Track);
-    bool NudgeShowcaseTrack(FShowcaseTrack& Track);
+    bool NudgeShowcaseTrack(FShowcaseTrack& Track, bool bClearFallen = false);
     void ActivateShowcaseTiles(FShowcaseTrack& Track);
     void ReleaseShowcaseTile(int32 Index);
     void RestoreShowcaseTiles();
@@ -256,6 +308,7 @@ private:
     void UpdateCube(float Dt);
     void PoseCubeTurn(int32 Face, float Angle, bool bCommit);
     void DrawCubeTurnLight(int32 Face, float Angle, float Pulse);
+    void DrawCubePracticeArrow(FIntPoint Hint);
     void ResetCubePuzzle();
     FTransform GetHomePose(int32 Index) const;
 
@@ -298,6 +351,55 @@ private:
 
     UPROPERTY()
     TObjectPtr<USceneComponent> ParkDisplayCar;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> MarbleBoard;
+    UPROPERTY()
+    TObjectPtr<UTextRenderComponent> MarbleBoardTitle;
+    UPROPERTY()
+    TObjectPtr<UPrimitiveComponent> MarbleBall;
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> MarbleStopper;
+    UPROPERTY()
+    TArray<TObjectPtr<UPrimitiveComponent>> MarbleBoardSolids;
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> MarblePockets[MarbleLaneCount];
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> MarblePocketIdle;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> MarblePocketGoal;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> MarblePocketScored;
+    int32 MarbleShots = 0;
+    int32 MarbleScore = 0;
+    int32 MarbleResult = INDEX_NONE;
+    int32 MarbleRound = -1;
+    float MarbleRollingTime = 0.0f;
+    float MarbleSettleTime = 0.0f;
+    float MarbleStopperTime = 0.0f;
+    bool bMarbleOpen = false;
+    bool bMarbleRolling = false;
+    bool bMarbleObstacleMode = false;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> BowlingLane;
+    UPROPERTY()
+    TObjectPtr<UPrimitiveComponent> BowlingBall;
+    UPROPERTY()
+    TObjectPtr<UProceduralMeshComponent> BowlingPins[BowlingPinCount];
+    UPROPERTY()
+    TArray<TObjectPtr<UPrimitiveComponent>> BowlingSolids;
+    UPROPERTY()
+    TObjectPtr<UTextRenderComponent> BowlingTitle;
+    uint8 BowlingKnocked = 0;
+    int32 BowlingRack = 0;
+    int32 BowlingThrowsThisRack = 0;
+    int32 BowlingRolls = 0;
+    int32 BowlingScore = 0;
+    int32 BowlingLastHit = 0;
+    float BowlingSeconds = 0.0f;
+    bool bBowlingOpen = false;
+    bool bBowlingRolling = false;
 
     UPROPERTY()
     TObjectPtr<UStaticMesh> CubeMesh;
@@ -434,6 +536,7 @@ private:
         uint8 Color;
         UBoxComponent* Body = nullptr;
         UPhysicsConstraintComponent* Hinge = nullptr;
+        bool bHasFallen = false;
     };
     TArray<FShowcaseTile> ShowcaseTiles;
 
@@ -450,6 +553,7 @@ private:
         int32 ActiveEnd = 0;
         float LastProgress = 0.0f;
         int32 LastAutoNudgedTile = INDEX_NONE;
+        int32 AutoNudgeAttempts = 0;
         float BellTime = 0.0f;
         EShowcaseTrigger Trigger = EShowcaseTrigger::Ball;
         UBoxComponent* Bell = nullptr;
@@ -538,6 +642,17 @@ private:
 
     UPROPERTY()
     TArray<TObjectPtr<UStaticMeshComponent>> RaceSolids;
+    UPROPERTY()
+    TArray<TObjectPtr<UStaticMeshComponent>> RaceGateLights;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> RaceGateWaiting;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> RaceGateActive;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> RaceGatePassed;
+
+    void PlaceCarOnCourse(int32 Point);
+    void RefreshRaceGateLights();
 
     TArray<FVector> RaceCenterline;
     bool bRaceOpen = false;
@@ -546,12 +661,18 @@ private:
     bool bRaceUsedAssist = false;
     int32 RaceLaps = 0;
     int32 RaceGate = 1;
+    int32 RaceTargetLaps = RaceLapGoal;
+    int32 RaceRecoveries = 0;
+    FVector PreviousRacePosition = FVector::ZeroVector;
     double RaceSeconds = 0.0;
     double RaceLapStartedAt = 0.0;
     double RaceLastLapSeconds = 0.0;
 
     TArray<FCubie> Cubies;
     TArray<FIntPoint> CubeQueue;
+    TArray<FIntPoint> CubePracticePath;
+    FIntPoint CubeDrawnHint = FIntPoint(INDEX_NONE,0);
+    bool bCubePractice = false;
     TArray<FIntPoint> CubeHistory;
     FIntPoint ActiveTurn = FIntPoint(-1, 0);
     float TurnElapsed = 0.0f;
@@ -571,6 +692,8 @@ private:
 
     UPROPERTY()
     TObjectPtr<UStaticMeshComponent> CubeTurnRim[4];
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> CubePracticeArrow[3];
 
     UPROPERTY()
     TObjectPtr<UMaterialInstanceDynamic> CubeTurnLight;
@@ -618,5 +741,13 @@ private:
     FVector YoYoAnchorVelocity = FVector::ZeroVector;
     FQuat YoYoWrist = FQuat::Identity;
     FTransform TopRest;
+    UPROPERTY()
+    TObjectPtr<USceneComponent> TopTarget;
+    UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> TopTargetDots[8];
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> TopTargetIdle;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> TopTargetLit;
     FVector CarStart = FVector::ZeroVector;
 };

@@ -117,7 +117,7 @@ private:
     void ClickEmulatorMouse();
     void ClickEmulatorTouch(ETouchIndex::Type Finger, FVector Location);
     void RecordScreenPointer(FVector2D Position);
-    void UpdateInteractionAim();
+    void UpdateInteractionAim(bool bDesktopPointer);
     bool ConfirmPlayCard(UChildlikeToyScene& Toys);
     void GrabToy(UChildlikeToyScene& Toys, int32 Toy, bool bUsingHand = false);
     void ReleaseHeldToy(UChildlikeToyScene& Toys, bool bUseMomentum);
@@ -145,10 +145,13 @@ private:
     enum class EPlayAction : uint8
     {
         None, Pickup, PutBack, Play, Reverse, Walk, SwingYoYo, SlowTop, Push, Tap, TurnCar, CubeFace, ScrambleCube, PracticeCube, UndoCube,
-        YoYoTricks, YoYoTrickPage, PracticeYoYo, RewindYoYo, TogglePlaybackMenu,
+        YoYoTricks, YoYoTrickPage, PracticeYoYo, RewindYoYo, TogglePlaybackMenu, OpenHomeMenu,
+        StartMarbles, MarbleRelease, MarbleReplay, MarbleMode, LeaveMarbles,
+        StartBowling, BowlingRoll, BowlingReplay,
+        StartTopChallenge, TopReleaseAt, FollowCubeGuide,
         StartTrials, NextTrial, RetryTrial, LeaveTrials, StartChain, PlaceBridge, RefitBridge,
         RetryChain, NextChain, LeaveChain, ResumeJourney, RestartJourney, LeaveJourney, ReturnToPark, CollectParkStar, PlayParkChime,
-        ExploreOutdoorPark, StartRace, RaceGo, RaceBrake, RaceReverse, RaceSteer, RaceAssist, RaceReset, LeaveRace,
+        ExploreOutdoorPark, StartRace, RaceGo, RaceBrake, RaceReverse, RaceSteer, RaceAssist, RaceReset, RacePractice, RaceRecover, LeaveRace,
         StartBuilder, BuilderMaterials, BuilderFurniture, BuilderChoose,
         BuilderPlace, BuilderRotate, BuilderVariant, BuilderToggleLine, BuilderUndo, BuilderTest,
         BuilderStrike, BuilderRoom, BuilderVisit, BuilderReset, BuilderExit,
@@ -156,7 +159,7 @@ private:
         ShowcaseCameraMenu, ShowcaseSetCamera, ShowcaseRooms, ShowcaseVisit, ShowcaseRelayMode, ShowcaseRelease, ShowcaseContinue
     };
     enum class EShowcaseCamera : uint8 { Fixed, Close, Overview };
-    enum class EPlayCardLayout : uint8 { Standard, Park, PlaybackPanel, PlaybackTab };
+    enum class EPlayCardLayout : uint8 { Standard, Park, HomeTab, PlaybackPanel, PlaybackTab };
     enum class EFeedback : uint8 { Touch, Progress, Clear, Miss, Bell };
     struct FPlayCardContent;
     FPlayCardContent DescribePlayCard(const UChildlikeToyScene& Toys, bool bBusy) const;
@@ -165,6 +168,11 @@ private:
     void ActivatePlayAction(UChildlikeToyScene& Toys, EPlayAction Action, int32 Toy);
     void ReturnToPark(UChildlikeToyScene& Toys);
     void ReturnToParkShortcut();
+    void EnterTableGame(UChildlikeToyScene& Toys, bool bBowling = false);
+    void ExitTableGame(UChildlikeToyScene& Toys);
+    void ToggleMarbleShortcut();
+    void ToggleBowlingShortcut();
+    void ClickTableGameMouse();
     void LoadJourney();
     void SaveJourney();
     void ResumeJourney(UChildlikeToyScene& Toys);
@@ -355,6 +363,10 @@ private:
     FString BuilderNotice;
     double BuilderNoticeUntil = 0.0;
     double PlayCardReadyAt = 0.0;
+    double HomeMenuUntil = 0.0;
+    FTransform TableGameReturnView;
+    FRotator TableGameReturnCamera;
+    int32 LastTableGameShot = 0;
     double PlaybackMenuUntil = 0.0;
     EPlayCardLayout PlayCardLayout = EPlayCardLayout::Standard;
     double BuildRunStartedAt = -1.0;
@@ -384,6 +396,7 @@ private:
     float RaceStick = 0.0f;
     float RaceTrigger = 0.0f;
     int32 HeardRaceLaps = 0;
+    double RaceAppliedSteering = 0.0;
     FTransform RaceReturnView;
     FTransform FollowReturnView;
     FBox RoomViewBounds{ForceInit};
@@ -413,14 +426,14 @@ private:
     void StartSimulatorHands();
     void ConfigureSimulatorInput();
     void BeginEmulatorHandMotion();
-    void PlayHeldToyFromGaze(UChildlikeToyScene& Toys, int32 Direction);
+    void PlayHeldToyFromGaze(UChildlikeToyScene& Toys, int32 Direction, TOptional<FVector> TopSurface = {});
     void SwingSleepingYoYo(UChildlikeToyScene& Toys);
     void StopEmulatorToyMotion();
     void TakeEmulatorToy(UChildlikeToyScene& Toys, int32 Toy);
     void ReturnEmulatorToy(UChildlikeToyScene& Toys);
     void PlaceEmulatorCar(UChildlikeToyScene& Toys, bool bBegin, bool bPushAfter, bool bTap = false);
     void PushEmulatorCar(UChildlikeToyScene& Toys, bool bTap = false);
-    void SimulateToyMotion(UChildlikeToyScene& Toys, int32 Direction);
+    void SimulateToyMotion(UChildlikeToyScene& Toys, int32 Direction, TOptional<FVector> TopSurface = {});
     void SimulateAlternateMotion(UChildlikeToyScene& Toys);
     EHandAction MoveSimulatorHands(float Dt);
     void FinishSimulatorMotion(UChildlikeToyScene& Toys, EHandAction Action);
@@ -455,6 +468,7 @@ private:
     bool bTopFingerGrip = false;
     bool bHoldingYoYoSpool = false;
     double TopFingerRoll = 0.0;
+    FVector TopDropPoint = FVector::ZeroVector;
     double TopFingerSpin = 0.0;
     bool bDesktopYoYo = false;
     float DesktopTugRemaining = 0.0f;

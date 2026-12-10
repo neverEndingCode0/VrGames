@@ -15,7 +15,7 @@ const FVector LaunchButton(78.0, 121.0, 44.0);
 constexpr int32 EchoTiles = 1500;
 constexpr double EchoTrackY = 140.0;
 constexpr double TileCenterHeight = 5.37;
-constexpr int32 ActiveTilesAhead = 18;
+constexpr int32 ActiveTilesAhead = 36;
 constexpr int32 ActiveTilesBehind = 16;
 
 FTransform EchoTilePose(int32 Index)
@@ -415,6 +415,7 @@ void UChildlikeToyScene::RestoreShowcaseTiles()
         Track.Fallen = Track.ActiveBegin = Track.ActiveEnd = 0;
         Track.LastProgress = Track.BellTime = 0.0f;
         Track.LastAutoNudgedTile = INDEX_NONE;
+        Track.AutoNudgeAttempts = 0;
         Track.bRunning = Track.bRung = Track.bArmed = Track.bStalled = false;
         Track.Dome->SetRelativeRotation(FRotator::ZeroRotator);
         if (Track.RelayArm)
@@ -433,6 +434,7 @@ void UChildlikeToyScene::RestoreShowcaseTiles()
         for (int32 Index = Track.First; Index < Track.First + Track.Count; ++Index)
         {
             FShowcaseTile& Tile = ShowcaseTiles[Index];
+            Tile.bHasFallen = false;
             if (!Tile.DrawnPose.EqualsNoScale(Tile.Rest, 0.001))
             {
                 Track.TileMeshes[Tile.Color]->UpdateInstanceTransform(Tile.Instance,
@@ -600,10 +602,10 @@ bool UChildlikeToyScene::GetShowcaseStall(int32& Room, int32& Tile) const
 bool UChildlikeToyScene::ContinueShowcase()
 {
     FShowcaseTrack* Track = ShowcaseTracks.FindByPredicate([](const FShowcaseTrack& Line) { return Line.bStalled; });
-    return Track && NudgeShowcaseTrack(*Track);
+    return Track && NudgeShowcaseTrack(*Track, Track->Fallen > 0);
 }
 
-bool UChildlikeToyScene::NudgeShowcaseTrack(FShowcaseTrack& Track)
+bool UChildlikeToyScene::NudgeShowcaseTrack(FShowcaseTrack& Track, bool bClearFallen)
 {
     const int32 Front = FMath::Min(Track.Fallen, Track.Count - 1);
     FShowcaseTile& Tile = ShowcaseTiles[Track.First + Front];
@@ -611,15 +613,28 @@ bool UChildlikeToyScene::NudgeShowcaseTrack(FShowcaseTrack& Track)
     {
         return false;
     }
-    if (Track.Fallen == Track.Count)
+    if (bClearFallen)
+    {
+        // Leave the settled shapes visible while clearing their sleeping collision bodies.
+        SyncShowcaseTiles(Track);
+        for (; Track.ActiveBegin < Front; ++Track.ActiveBegin)
+        {
+            ReleaseShowcaseTile(Track.First + Track.ActiveBegin);
+        }
+    }
+    if (bClearFallen || Track.Fallen == Track.Count)
     {
         Tile.Hinge->BreakConstraint();
         Tile.Body->SetWorldTransform(Tile.Rest, false, nullptr, ETeleportType::TeleportPhysics);
         Tile.Body->SetPhysicsLinearVelocity(FVector::ZeroVector);
         Tile.Body->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector);
         AttachTileHinge(*Tile.Hinge, *Tile.Body, Tile.Rest, BuildHalfExtent(EWorkshopPiece::Domino).Z);
-        --Track.Fallen;
-        --ShowcaseFallen;
+        Tile.bHasFallen = false;
+        if (Track.Fallen == Track.Count)
+        {
+            --Track.Fallen;
+            --ShowcaseFallen;
+        }
     }
 
     Track.bStalled = false;
@@ -627,7 +642,7 @@ bool UChildlikeToyScene::NudgeShowcaseTrack(FShowcaseTrack& Track)
     Tile.Body->WakeAllRigidBodies();
     // Start the push around the hinge even when a fallen neighbor pins the lower edge.
     const FVector HingeAxis = Tile.Rest.GetRotation().GetRightVector();
-    Tile.Body->AddAngularImpulseInRadians(HingeAxis * 3.0, NAME_None, true);
+    Tile.Body->AddAngularImpulseInRadians(HingeAxis * (bClearFallen ? 4.5 : 3.0), NAME_None, true);
     Tile.Body->AddImpulseAtLocation(Tile.Rest.GetRotation().GetForwardVector() * 2.15,
         Tile.Body->GetComponentLocation() + FVector(0, 0, 3.0));
     UE_LOG(LogTemp, Display, TEXT("CHILDLIKE SHOWCASE CONTINUED ROOM %d TILE %d"), Track.Room, Front + 1);
@@ -668,7 +683,13 @@ void UChildlikeToyScene::UpdateShowcase(float Dt)
         if (Track.bRunning)
         {
             const int32 Previous = Track.Fallen;
-            while (Track.Fallen < Track.ActiveEnd && ShowcaseTiles[Track.First + Track.Fallen].Body->GetUpVector().Z < 0.90)
+            // A tile can tip and rebound while an earlier tile still blocks the counted front.
+            for (int32 Index = Track.Fallen; Index < Track.ActiveEnd; ++Index)
+            {
+                FShowcaseTile& Tile = ShowcaseTiles[Track.First + Index];
+                Tile.bHasFallen |= Tile.Body->GetUpVector().Z < 0.90;
+            }
+            while (Track.Fallen < Track.ActiveEnd && ShowcaseTiles[Track.First + Track.Fallen].bHasFallen)
             {
                 ++Track.Fallen;
             }
@@ -678,16 +699,20 @@ void UChildlikeToyScene::UpdateShowcase(float Dt)
                 Track.LastProgress = ShowcaseTime;
                 Track.bStalled = false;
             }
-            // Give a live cascade one physical push per stopped tile. A relay
-            // still has to launch, and every tile and bell still needs a hit.
-            if (!Track.bRung && !Track.bStalled && Track.Fallen > 0 && Track.Fallen < Track.Count
-                && Track.LastAutoNudgedTile != Track.Fallen && ShowcaseTime - Track.LastProgress >= 2.0f
-                && NudgeShowcaseTrack(Track))
+            const bool bFinishedTrack = Track.bRung && Track.Fallen == Track.Count;
+            const int32 Front = FMath::Min(Track.Fallen, Track.Count - 1);
+            if (Track.LastAutoNudgedTile != Front)
             {
-                Track.LastAutoNudgedTile = Track.Fallen;
-                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE SHOWCASE AUTO NUDGE ROOM %d TILE %d"), Track.Room, Track.Fallen + 1);
+                Track.LastAutoNudgedTile = Front;
+                Track.AutoNudgeAttempts = 0;
             }
-            if (!Track.bRung && !Track.bStalled && ShowcaseTime - Track.LastProgress >= 7.0f)
+            if (!bFinishedTrack && !Track.bStalled && Track.Fallen > 0 && Track.AutoNudgeAttempts < 2
+                && ShowcaseTime - Track.LastProgress >= 2.0f && NudgeShowcaseTrack(Track, Track.AutoNudgeAttempts > 0))
+            {
+                ++Track.AutoNudgeAttempts;
+                UE_LOG(LogTemp, Display, TEXT("CHILDLIKE SHOWCASE AUTO NUDGE ROOM %d TILE %d"), Track.Room, Front + 1);
+            }
+            if (!bFinishedTrack && !Track.bStalled && ShowcaseTime - Track.LastProgress >= 7.0f)
             {
                 Track.bStalled = true;
                 UE_LOG(LogTemp, Warning, TEXT("CHILDLIKE SHOWCASE STALLED ROOM %d TILE %d/%d STARTER %s"), Track.Room,
@@ -706,7 +731,7 @@ void UChildlikeToyScene::UpdateShowcase(float Dt)
             const float Angle = 8.5f * FMath::Sin(32.0f * Track.BellTime) * FMath::Exp(-6.4f * Track.BellTime);
             Track.Dome->SetRelativeRotation(FRotator(Angle, 0, 0));
         }
-        Track.bStalled &= !Track.bRung;
+        Track.bStalled &= !Track.bRung || Track.Fallen < Track.Count;
         bStalled |= Track.bStalled;
         bFinished &= Track.bRung && Track.Fallen == Track.Count;
     }

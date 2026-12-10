@@ -10,6 +10,10 @@
 
 FString AWorkshopPawn::RaceTimeCaption(const UChildlikeToyScene& Toys) const
 {
+    if (Toys.IsRaceFinished() && (Toys.GetRaceTargetLaps() == 1 || Toys.GetRaceRecoveries() > 0))
+    {
+        return FString::Printf(TEXT("%.2f 秒 · 回赛道 %d 次"),Toys.GetRaceSeconds(),Toys.GetRaceRecoveries());
+    }
     if (Toys.IsRaceFinished())
     {
         const bool bAssisted = Toys.DidRaceUseAssist();
@@ -20,9 +24,12 @@ FString AWorkshopPawn::RaceTimeCaption(const UChildlikeToyScene& Toys) const
     if (Toys.GetRaceLaps() > 0)
     {
         return FString::Printf(TEXT("%d / %d 圈 · %.1f 秒 · 上圈 %.1f"),
-            Toys.GetRaceLaps(), Toys.RaceLapGoal, Toys.GetRaceSeconds(), Toys.GetRaceLastLapSeconds());
+            Toys.GetRaceLaps(), Toys.GetRaceTargetLaps(), Toys.GetRaceSeconds(), Toys.GetRaceLastLapSeconds());
     }
-    return FString::Printf(TEXT("完成 %d / %d 圈 · %.1f 秒"), Toys.GetRaceLaps(), Toys.RaceLapGoal, Toys.GetRaceSeconds());
+    return Toys.GetRaceRecoveries() > 0
+        ? FString::Printf(TEXT("%d / %d 圈 · %.1f 秒 · 回赛道 %d 次"),Toys.GetRaceLaps(),Toys.GetRaceTargetLaps(),
+            Toys.GetRaceSeconds(),Toys.GetRaceRecoveries())
+        : FString::Printf(TEXT("%d / %d 圈 · %.1f 秒"),Toys.GetRaceLaps(),Toys.GetRaceTargetLaps(),Toys.GetRaceSeconds());
 }
 
 void AWorkshopPawn::EnterRace(UChildlikeToyScene& Toys)
@@ -31,6 +38,7 @@ void AWorkshopPawn::EnterRace(UChildlikeToyScene& Toys)
     {
         return;
     }
+    ExitTableGame(Toys);
     if (bJourneyActive)
     {
         LeaveJourney(Toys);
@@ -70,6 +78,7 @@ void AWorkshopPawn::ExitRace(UChildlikeToyScene& Toys)
     Toys.CloseRace();
     bControllingRace = bRaceTriggerHeld = false;
     RaceRemoteThrottle = RaceRemoteSteer = RaceSteerUntil = 0.0;
+    RaceAppliedSteering = RaceStick = 0.0;
     RaceTrigger = 0.0f;
     ViewPitch = 0.0;
     ViewRig->SetRelativeTransform(FTransform::Identity);
@@ -100,9 +109,28 @@ void AWorkshopPawn::ActivateRaceAction(UChildlikeToyScene& Toys, EPlayAction Act
         RaceSteerUntil = GetWorld()->GetTimeSeconds() + 0.59;
         break;
     case EPlayAction::RaceAssist: bRaceAssist = !bRaceAssist; break;
+    case EPlayAction::RacePractice:
+        if (Toys.GetRaceSeconds() > 0.0 && !Toys.IsRaceFinished())
+        {
+            break;
+        }
+        Toys.SetRacePractice(Toys.GetRaceTargetLaps() != 1);
+        RaceRemoteThrottle = RaceRemoteSteer = RaceSteerUntil = RaceAppliedSteering = 0.0;
+        bRaceBraking = bNewRaceRecord = false;
+        HeardRaceLaps = 0;
+        break;
+    case EPlayAction::RaceRecover:
+        if (Toys.RecoverRace())
+        {
+            RaceRemoteThrottle = RaceRemoteSteer = RaceSteerUntil = RaceAppliedSteering = 0.0;
+            bRaceBraking = true;
+            PlayFeedback(EFeedback::Touch,Toys.GetCarLocation());
+        }
+        break;
     case EPlayAction::RaceReset:
         Toys.ResetRace();
         RaceRemoteThrottle = RaceRemoteSteer = RaceSteerUntil = 0.0;
+        RaceAppliedSteering = RaceStick = 0.0;
         RaceTrigger = 0.0f;
         bRaceBraking = bRaceTriggerHeld = false;
         bNewRaceRecord = false;
@@ -136,14 +164,16 @@ void AWorkshopPawn::UpdateRace(UChildlikeToyScene& Toys, float Dt)
     const double Throttle = bForward ? 1.0 : bReverse ? -0.52 : bRaceTriggerHeld ? RaceTrigger : RaceRemoteThrottle;
     const double Knob = GetWorld()->GetTimeSeconds() < RaceSteerUntil ? RaceRemoteSteer : 0.0;
     const double Steering = FMath::Clamp(RaceStick + Knob + double(bRight) - double(bLeft), -1.0, 1.0);
+    RaceAppliedSteering = FMath::Lerp(RaceAppliedSteering,Steering,1.0-FMath::Exp(-15.0*Dt));
     const bool bBrake = (bRaceBraking && !bForward && !bReverse && !bRaceTriggerHeld) || (bUsingXR && bLeftPinching);
-    Toys.DriveRace(Dt, Throttle, Steering, bBrake, bRaceAssist && FMath::Abs(Steering) < 0.08);
+    Toys.DriveRace(Dt,Throttle,RaceAppliedSteering,bBrake,bRaceAssist
+        && FMath::Abs(Steering) < .08 && FMath::Abs(RaceAppliedSteering) < .08);
 
     const FTransform Eye = Camera->GetComponentTransform();
     const FVector Chest = Eye.TransformPosition(FVector(64, -22, -19));
     const bool bUseLeftGrip = bUsingXR && (Grips[0].Source == EGripSource::Controller || Grips[0].Source == EGripSource::Hand);
     const FVector Location = bUseLeftGrip ? Grips[0].Pose.GetLocation() : Chest;
-    Toys.PlaceRaceRemote(FTransform(FRotator(0.0, Eye.Rotator().Yaw, 0.0), Location), bBrake ? 0.0 : Throttle, Steering);
+    Toys.PlaceRaceRemote(FTransform(FRotator(0.0, Eye.Rotator().Yaw, 0.0), Location), bBrake ? 0.0 : Throttle, RaceAppliedSteering);
     const int32 Laps = Toys.GetRaceLaps();
     if (Laps < HeardRaceLaps)
     {
@@ -151,7 +181,7 @@ void AWorkshopPawn::UpdateRace(UChildlikeToyScene& Toys, float Dt)
     }
     if (Laps > HeardRaceLaps)
     {
-        if (Toys.IsRaceFinished())
+        if (Toys.IsRaceFinished() && Toys.GetRaceTargetLaps() == Toys.RaceLapGoal && Toys.GetRaceRecoveries() == 0)
         {
             const int32 Time = FMath::Max(1, FMath::RoundToInt(FMath::Min(Toys.GetRaceSeconds(), 86400.0) * 1000.0));
             int32& Record = Toys.DidRaceUseAssist() ? Journey->BestAssistedRaceMilliseconds : Journey->BestManualRaceMilliseconds;

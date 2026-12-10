@@ -214,6 +214,12 @@ bool UChildlikeToyScene::IsTopSpinningOnTable() const
         && GetTopAxis().Z > 0.88 && GetTopRPM() >= 120.0f;
 }
 
+bool UChildlikeToyScene::IsTopInTarget(bool bPrecision) const
+{
+    const double Radius = bPrecision ? TopPrecisionRadius : TopTargetRadius;
+    return FVector::DistSquared2D(Top->GetComponentLocation(),GetTopTargetCenter()) <= FMath::Square(Radius);
+}
+
 float UChildlikeToyScene::GetCarSpeed() const
 {
     return CarBody->GetPhysicsLinearVelocity().Size2D();

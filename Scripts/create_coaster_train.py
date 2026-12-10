@@ -101,6 +101,39 @@ def loft(name, rings, paint):
     return finish(obj,paint)
 
 
+
+def seat_back(across, paint):
+    """Moulded back with tapered shoulders, recessed waist and eased edges."""
+    profile = (
+        (.640, .160, -.369, .048), (.674, .230, -.380, .070),
+        (.746, .255, -.396, .080), (.852, .232, -.418, .084),
+        (.989, .259, -.445, .082), (1.077, .282, -.462, .074),
+        (1.161, .251, -.479, .073), (1.251, .203, -.497, .067),
+        (1.302, .139, -.510, .044), (1.319, .045, -.517, .028),
+    )
+    count = 24
+    vertices = []
+    for height, width, depth, thickness in profile:
+        for index in range(count):
+            angle = math.tau * index / count
+            x, y = math.cos(angle), math.sin(angle)
+            vertices.append((depth + math.copysign(abs(x)**.62, x)*thickness,
+                             across + math.copysign(abs(y)**.58, y)*width, height))
+    faces = [tuple(reversed(range(count)))]
+    for start in range(0, len(vertices)-count, count):
+        for index in range(count):
+            a = start + index
+            b = start + (index+1) % count
+            faces.append((a, b, b+count, a+count))
+    faces.append(tuple(range(len(vertices)-count, len(vertices))))
+    mesh = bpy.data.meshes.new("Moulded composite seat back")
+    mesh.from_pydata(vertices, [], faces)
+    mesh.update()
+    obj = bpy.data.objects.new(mesh.name, mesh)
+    bpy.context.collection.objects.link(obj)
+    return finish(obj, paint)
+
+
 def export(name, folder):
     bpy.ops.object.select_all(action="SELECT")
     bpy.context.view_layer.objects.active = bpy.context.selected_objects[0]
@@ -127,7 +160,9 @@ def main():
     steel = material("Hardware", (.35,.39,.42),.32,.65)
     rubber = material("Rubber", (.027,.029,.03),.8)
     cushion = material("Cushion", (.13,.048,.034),.63)
-    silver = material("Grip", (.49,.52,.53),.29,.7)
+    silver = material("Grip", (.22,.24,.25),.47,.8)
+    guard = material("Guard", (.31,.083,.024),.67)
+    tread = material("Tread", (.035,.041,.044),.75)
 
     rings = [(-.98,.91,.17,.34),(-.88,1.04,.14,.43),(-.62,1.11,.13,.48),
              (.26,1.12,.13,.46),(.61,1.08,.15,.39),(.85,.96,.19,.33),(.99,.75,.23,.30)]
@@ -141,7 +176,13 @@ def main():
     for side in (-1,1):
         stripe = [(x,side*(width+.007),low+(high-low)*.54) for x,width,low,high in rings]
         sweep("Hull coachline",stripe,.015,ivory)
-        block("Boarding tread",(.26,side*1.064,.413),(.51,.14,.046),steel,.017)
+        block("Boarding tread",(.26,side*1.064,.413),(.51,.14,.046),tread,.017)
+        for step in range(7):
+            block("Raised tread rib",(.055+step*.068,side*1.077,.437),
+                  (.026,.108,.008),tread,.002)
+        for fastener in (.043,.470):
+            tube("Recessed tread screw",(fastener,side*1.072,.434),
+                 (fastener,side*1.072,.441),.009,steel,8)
         block("Side inspection cover",(-.43,side*1.102,.344),(.58,.035,.114),enamel,.017)
         for row in range(6):
             block("Cooling slot",(-.65+.079*row,side*1.121,.349),(.047,.012,.028),frame,.004)
@@ -153,10 +194,17 @@ def main():
             tube("Upstop roller",(x,y-.053,-.061),(x,y+.053,-.061),.043,rubber)
             block("Bogie yoke",(x,y+side*.11,.075),(.19,.073,.24),steel,.025)
             block("Rail guide bracket",(x+.12,y+side*.086,.041),(.10,.067,.114),frame,.015)
+            guide_y = side*.672
+            tube("Lateral guide roller",(x+.12,guide_y,-.025),(x+.12,guide_y,.028),.055,rubber)
+            tube("Guide roller axle",(x+.12,guide_y,.026),(x+.12,guide_y,.065),.020,steel,12)
     for y in (-.66,0,.66):
         block("Seat pedestal",(-.24,y,.498),(.69,.568,.17),frame,.043)
         block("Sculpted seat pan",(-.105,y,.621),(.58,.487,.133),cushion,.068,-4)
-        block("Moulded back shell",(-.443,y,.967),(.168,.565,.73),enamel,.071,-11)
+        seat_back(y,frame)
+        block("Rear service panel",(-.523,y,.904),(.041,.337,.322),shell,.029,-11)
+        for side in (-1,1):
+            tube("Rear service fastener",(-.548,y+side*.119,.841),
+                 (-.554,y+side*.119,.841),.008,steel,8)
         block("Lumbar pad",(-.322,y,.919),(.115,.449,.595),cushion,.050,-11)
         block("Head pad",(-.378,y,1.227),(.141,.379,.223),cushion,.067,-11)
         for side in (-1,1):
@@ -170,11 +218,13 @@ def main():
     for side in (-1,1):
         mirrored = [(x,y*side,z) for x,y,z in arms]
         sweep("Restraint tube",mirrored,.027,steel)
-        sweep("Shoulder cushion",mirrored[1:4],.042,frame)
+        sweep("Shoulder cushion",mirrored[1:4],.044,guard)
         tube("Textured grab handle",(.421,side*.22,-.301),(.484,side*.25,-.230),.024,rubber)
         tube("Grip mounting boss",(.423,side*.217,-.303),(.407,side*.209,-.327),.031,silver)
     sweep("Restraint lower bridge",[(.515,-.166,-.395),(.546,0,-.410),(.515,.166,-.395)],.032,steel)
-    block("Buckle housing",(.543,0,-.415),(.10,.11,.068),ivory,.016)
+    sweep("Padded crossbar",[(.517,-.118,-.398),(.546,0,-.410),(.517,.118,-.398)],.038,guard)
+    block("Buckle housing",(.543,0,-.415),(.10,.11,.068),frame,.016)
+    block("Buckle release",(.565,0,-.381),(.039,.057,.011),enamel,.007)
     export("CoasterRestraint",destination)
 
 

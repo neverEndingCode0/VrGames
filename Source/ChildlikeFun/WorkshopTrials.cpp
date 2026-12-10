@@ -30,10 +30,18 @@ int32 FWorkshopTrials::GetToy() const
 
 void FWorkshopTrials::Start(UChildlikeToyScene& Toys, int32 StartRound, float CheckpointSeconds)
 {
+    bStandaloneTop = bPrecisionTop = false;
     Round = FMath::Clamp(StartRound, 0, RoundCount - 1);
     RunSeconds = FMath::Max(0.0f, CheckpointSeconds);
     bNewRecord = false;
     Retry(Toys);
+}
+
+void FWorkshopTrials::StartTopChallenge(UChildlikeToyScene& Toys, bool bPrecision)
+{
+    Start(Toys,1);
+    bStandaloneTop = true;
+    bPrecisionTop = bPrecision;
 }
 
 void FWorkshopTrials::Retry(UChildlikeToyScene& Toys)
@@ -52,8 +60,7 @@ void FWorkshopTrials::Retry(UChildlikeToyScene& Toys)
         Toys.Reset(GetToy());
         if (GetToy() == 3)
         {
-            Toys.TurnCube(CubeFirstFace, 1);
-            Toys.TurnCube(CubeSecondFace, -1);
+            Toys.StartCubePractice(2);
         }
     }
     UE_LOG(LogTemp, Display, TEXT("CHILDLIKE TRIAL START %d TOY %d"), Round + 1, GetToy());
@@ -105,6 +112,7 @@ void FWorkshopTrials::Leave(UChildlikeToyScene& Toys)
     }
     Toys.ShowCarGates(INDEX_NONE);
     Phase = EPhase::Free;
+    bStandaloneTop = bPrecisionTop = false;
 }
 
 FWorkshopTrials::EEvent FWorkshopTrials::Update(UChildlikeToyScene& Toys, int32 HeldToy, float Dt)
@@ -135,7 +143,8 @@ FWorkshopTrials::EEvent FWorkshopTrials::Update(UChildlikeToyScene& Toys, int32 
         }
         break;
     case 1:
-        SpinSeconds = Toys.IsTopSpinningOnTable() && HeldToy != 1 ? SpinSeconds + Dt : 0.0f;
+        SpinSeconds = Toys.IsTopSpinningOnTable() && HeldToy != 1 && Toys.IsTopInTarget(bPrecisionTop)
+            ? SpinSeconds + Dt : 0.0f;
         bCompleted = SpinSeconds >= TopSeconds;
         break;
     case 2:
@@ -176,7 +185,7 @@ FWorkshopTrials::EEvent FWorkshopTrials::Update(UChildlikeToyScene& Toys, int32 
             break;
         }
     case 3:
-        bCompleted = Toys.GetCubeMoves() >= 4 && Toys.IsCubeSolved();
+        bCompleted = Toys.IsCubePracticeComplete();
         break;
     default: break;
     }

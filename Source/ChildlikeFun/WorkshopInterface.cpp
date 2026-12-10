@@ -219,8 +219,9 @@ void AWorkshopPawn::PlayParkChime(const FVector& Location)
 
 void AWorkshopPawn::CollectParkStar(UChildlikeToyScene& Toys, int32 Index)
 {
+    const EPlayCardLayout Layout = GetPlayCardLayout(Toys, GetWorld()->GetTimeSeconds());
     if (Index < 0 || Index >= UChildlikeToyScene::ParkStarCount
-        || GetPlayCardLayout(Toys, GetWorld()->GetTimeSeconds()) != EPlayCardLayout::Park)
+        || (Layout != EPlayCardLayout::Park && Layout != EPlayCardLayout::HomeTab))
     {
         return;
     }
@@ -360,20 +361,66 @@ void AWorkshopPawn::UpdateParkHint(int32 FocusedTile, const FString& DefaultHint
 AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlikeToyScene& Toys, bool bBusy) const
 {
     FPlayCardContent Card;
+    if (Toys.IsBowlingOpen())
+    {
+        const bool bFinished = Toys.IsBowlingFinished();
+        Card.Title = bFinished ? TEXT("保龄球结算") : TEXT("桌面保龄球");
+        if (bFinished)
+        {
+            Card.Detail = FString::Printf(TEXT("共击倒 %d / %d 瓶"),Toys.GetBowlingScore(),
+                Toys.BowlingRackCount*Toys.BowlingPinCount);
+        }
+        else
+        {
+            const TCHAR* Prompt = Toys.IsBowlingRolling() ? TEXT("等球瓶停稳") : TEXT("瞄准木道上的圆点");
+            Card.Detail = FString::Printf(TEXT("第 %d / %d 局 · %d 瓶 · %s"),
+                Toys.GetBowlingRack()+1,Toys.BowlingRackCount,Toys.GetBowlingScore(),Prompt);
+        }
+        Card.Add(TEXT("再玩一轮"), EPlayAction::BowlingReplay, !Toys.IsBowlingRolling());
+        Card.Add(TEXT("回主页"), EPlayAction::LeaveMarbles);
+        return Card;
+    }
+    if (Toys.IsMarbleOpen())
+    {
+        const int32 Shots = Toys.GetMarbleShots();
+        const bool bFinished = Shots == Toys.MarbleShotLimit;
+        Card.Title = bFinished ? TEXT("玻璃球挑战完成") : TEXT("玻璃球挑战");
+        Card.Detail = bFinished ? FString::Printf(TEXT("%d / %d 分"), Toys.GetMarbleScore(), Toys.MarbleShotLimit*3)
+            : Toys.IsMarbleRolling() ? TEXT("等玻璃球停下")
+            : FString::Printf(TEXT("第 %d / %d 球 · %d 分 · 选上方球位"), Shots+1,Toys.MarbleShotLimit,Toys.GetMarbleScore());
+        Card.Add(TEXT("再玩一轮"), EPlayAction::MarbleReplay);
+        Card.Add(Toys.IsMarbleObstacleMode() ? TEXT("机关开") : TEXT("机关关"), EPlayAction::MarbleMode,
+            !Toys.IsMarbleRolling());
+        Card.Add(TEXT("回主页"), EPlayAction::LeaveMarbles);
+        return Card;
+    }
     if (Toys.IsRaceOpen())
     {
-        Card.Title = bNewRaceRecord ? TEXT("刷新本机纪录") : Toys.IsRaceFinished() ? TEXT("计时完成") : TEXT("遥控赛车");
+        const bool bPractice = Toys.GetRaceTargetLaps() == 1;
+        const bool bStarted = Toys.GetRaceSeconds() > 0.0;
+        Card.Title = bNewRaceRecord ? TEXT("刷新本机纪录") : Toys.IsRaceFinished() ? TEXT("计时完成")
+            : bPractice ? TEXT("单圈练习") : TEXT("三圈计时");
         Card.Detail = RaceTimeCaption(Toys);
         if (!Toys.IsRaceFinished())
         {
-            Card.Add(TEXT("油门"), EPlayAction::RaceGo);
-            Card.Add(TEXT("刹车"), EPlayAction::RaceBrake);
-            Card.Add(TEXT("倒车"), EPlayAction::RaceReverse);
+            const bool bAccelerating = !FMath::IsNearlyZero(RaceRemoteThrottle) && !bRaceBraking;
+            Card.Add(bAccelerating ? TEXT("刹车") : TEXT("油门"), bAccelerating ? EPlayAction::RaceBrake : EPlayAction::RaceGo);
             Card.Add(bRaceAssist ? TEXT("辅助开") : TEXT("辅助关"), EPlayAction::RaceAssist);
-            Card.Add(TEXT("左转"), EPlayAction::RaceSteer, true, -1);
-            Card.Add(TEXT("右转"), EPlayAction::RaceSteer, true, 1);
+            if (bStarted)
+            {
+                Card.Add(TEXT("倒车"), EPlayAction::RaceReverse);
+                Card.Add(TEXT("回赛道"), EPlayAction::RaceRecover);
+                Card.Add(TEXT("重摆"), EPlayAction::RaceReset);
+            }
         }
-        Card.Add(Toys.IsRaceFinished() ? TEXT("再跑一次") : TEXT("重摆"), EPlayAction::RaceReset);
+        else
+        {
+            Card.Add(TEXT("再跑一次"), EPlayAction::RaceReset);
+        }
+        if (!bStarted || Toys.IsRaceFinished())
+        {
+            Card.Add(bPractice ? TEXT("三圈计时") : TEXT("单圈练习"), EPlayAction::RacePractice);
+        }
         Card.Add(TEXT("回主页"), EPlayAction::LeaveRace);
         return Card;
     }
@@ -629,6 +676,16 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
     }
     if (Phase == EPhase::Cleared)
     {
+        if (Trials.IsStandaloneTop())
+        {
+            Card.Title = TEXT("陀螺挑战完成");
+            Card.Detail = Trials.IsPrecisionTop() ? TEXT("内圈旋转两秒") : TEXT("外圈旋转两秒");
+            Card.Add(TEXT("再试一次"), EPlayAction::RetryTrial);
+            Card.Add(Trials.IsPrecisionTop() ? TEXT("外圈挑战") : TEXT("内圈挑战"), EPlayAction::StartTopChallenge,
+                true, Trials.IsPrecisionTop() ? 0 : 1);
+            Card.Add(TEXT("回主页"), EPlayAction::LeaveTrials);
+            return Card;
+        }
         const int32 Round = Trials.GetRound() + 1;
         Card.Title = TEXT("本关通过");
         Card.Detail = FString::Printf(TEXT("%d / %d   /   %s"), Round, FWorkshopTrials::RoundCount, Toys.ToyDisplayName(Trials.GetToy()));
@@ -660,7 +717,7 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
         return Card;
     }
 
-    Card.Title = bTrial ? FString::Printf(TEXT("%d / %d   %s"),
+    Card.Title = Trials.IsStandaloneTop() ? TEXT("陀螺挑战") : bTrial ? FString::Printf(TEXT("%d / %d   %s"),
         Trials.GetRound() + 1, FWorkshopTrials::RoundCount, Toys.ToyDisplayName(Toy)) : Toys.ToyDisplayName(Toy);
     const bool bCanPlay = bEmulatorGaze && !bBusy;
     switch (Toy)
@@ -712,15 +769,19 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
         }
         break;
     case 1:
-        Card.Detail = bTrial ? FString::Printf(TEXT("直立旋转   %.1f / %.1f 秒"),
+        Card.Detail = bTrial ? FString::Printf(TEXT("%s旋转   %.1f / %.1f 秒"), Trials.IsPrecisionTop() ? TEXT("内圈") : TEXT("外圈"),
             Trials.GetSpinTime(), FWorkshopTrials::TopSeconds) : TEXT("靠近桌面捻动陀螺柄");
-        if (HeldToy == 1 && bEmulatorGaze)
+        if (HeldToy == 1 && bEmulatorGaze && !bTrial)
         {
             Card.Add(TEXT("旋转"), EPlayAction::Play, bCanPlay);
             if (!bTrial)
             {
                 Card.Add(TEXT("慢捻"), EPlayAction::SlowTop, bCanPlay);
             }
+        }
+        else if (HeldToy == 1 && bEmulatorGaze)
+        {
+            Card.Detail = TEXT("瞄准桌面圆圈 · 点击旋转");
         }
         break;
     case 2:
@@ -746,26 +807,41 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
         }
         break;
     case 3:
-        if (bTrial && Toys.GetCubeMoves() < 3)
         {
-            Card.Detail = TEXT("先向右转动黄面");
+            const FIntPoint Hint = Toys.GetCubePracticeHint();
+            if (Toys.IsCubePracticeComplete())
+            {
+                Card.Detail = TEXT("六面已复原");
+            }
+            else if (Hint.X != INDEX_NONE)
+            {
+                Card.Detail = FString::Printf(TEXT("还需 %d 步 · %s%s"),Toys.GetCubePracticeRemaining(),
+                    UChildlikeToyScene::FaceDisplayName(Hint.X), Hint.Y > 0 ? TEXT("右转") : TEXT("左转"));
+            }
+            else if (Toys.IsCubePracticeActive())
+            {
+                Card.Detail = TEXT("准备色层");
+            }
+            else
+            {
+                Card.Detail = FString::Printf(TEXT("拨动色层 · %d 步"), Toys.GetCubeMoves());
+            }
+            if (HeldToy == 3 && bEmulatorGaze)
+            {
+                if (Hint.X != INDEX_NONE)
+                {
+                    Card.Add(TEXT("按提示转"), EPlayAction::FollowCubeGuide,bCanPlay && !Toys.IsCubeTurning());
+                }
+                else if (!Toys.IsCubePracticeActive())
+                {
+                    Card.Detail += FString::Printf(TEXT("   /   %s"), UChildlikeToyScene::FaceDisplayName(CubeFace));
+                }
+                Card.Add(TEXT("换面"), EPlayAction::CubeFace, bCanPlay);
+                Card.Add(TEXT("左转"), EPlayAction::Reverse, bCanPlay && !Toys.IsCubeTurning());
+                Card.Add(TEXT("右转"), EPlayAction::Play, bCanPlay && !Toys.IsCubeTurning());
+            }
+            break;
         }
-        else if (bTrial)
-        {
-            Card.Detail = Toys.GetCubeMoves() == 3 ? TEXT("再向左转动橙面") : TEXT("复原六个面的颜色");
-        }
-        else
-        {
-            Card.Detail = FString::Printf(TEXT("拨动色层 · %d 步"), Toys.GetCubeMoves());
-        }
-        if (HeldToy == 3 && bEmulatorGaze)
-        {
-            Card.Detail += FString::Printf(TEXT("   /   %s"), UChildlikeToyScene::FaceDisplayName(CubeFace));
-            Card.Add(TEXT("换面"), EPlayAction::CubeFace, bCanPlay);
-            Card.Add(TEXT("左转"), EPlayAction::Reverse, bCanPlay && !Toys.IsCubeTurning());
-            Card.Add(TEXT("右转"), EPlayAction::Play, bCanPlay && !Toys.IsCubeTurning());
-        }
-        break;
     default: break;
     }
 
@@ -784,8 +860,15 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
         Card.Add(bEmulatorTableCar ? TEXT("结束") : TEXT("放回桌上"), EPlayAction::PutBack, !bBusy);
         if (Toy == 3)
         {
-            Card.Add(TEXT("三步练习"), EPlayAction::PracticeCube, !bBusy && !Toys.IsCubeTurning());
-            Card.Add(TEXT("进阶打乱"), EPlayAction::ScrambleCube, !bBusy && !Toys.IsCubeTurning());
+            Card.Add(TEXT("三步练习"), EPlayAction::PracticeCube, !bBusy && !Toys.IsCubeTurning(),3);
+            if (Toys.IsCubePracticeComplete() || !Toys.IsCubePracticeActive())
+            {
+                Card.Add(TEXT("五步练习"), EPlayAction::PracticeCube, !bBusy && !Toys.IsCubeTurning(),5);
+            }
+            if (!Toys.IsCubePracticeActive())
+            {
+                Card.Add(TEXT("进阶打乱"), EPlayAction::ScrambleCube, !bBusy && !Toys.IsCubeTurning());
+            }
             Card.Add(TEXT("撤销一步"), EPlayAction::UndoCube, !bBusy && Toys.CanUndoCubeTurn());
         }
     }
@@ -794,7 +877,7 @@ AWorkshopPawn::FPlayCardContent AWorkshopPawn::DescribePlayCard(const UChildlike
 
 int32 AWorkshopPawn::FindAimedToy(const UChildlikeToyScene& Toys, double& Depth) const
 {
-    if (bControllingRace || bJourneySummary || HeldToy != INDEX_NONE || bEmulatorTableCar || ChainStage != EChainStage::Closed || BuilderPanel != EBuilderPanel::Closed
+    if (bControllingRace || Toys.IsTableGameOpen() || bJourneySummary || HeldToy != INDEX_NONE || bEmulatorTableCar || ChainStage != EChainStage::Closed || BuilderPanel != EBuilderPanel::Closed
         || Trials.Phase == EPhase::Cleared || Trials.Phase == EPhase::Results)
     {
         return INDEX_NONE;
@@ -839,7 +922,8 @@ AWorkshopPawn::EPlayAction AWorkshopPawn::GetPrimaryToyAction(const UChildlikeTo
         {
             return EPlayAction::None;
         }
-        if (HeldToy == 1 || (HeldToy == 0 && (Toys.IsYoYoInHand() || Toys.CanTugYoYo()))
+        const bool bTopTrial = Trials.Phase == EPhase::Playing && Trials.GetToy() == 1;
+        if ((HeldToy == 1 && !bTopTrial) || (HeldToy == 0 && (Toys.IsYoYoInHand() || Toys.CanTugYoYo()))
             || (HeldToy == 3 && !Toys.IsCubeTurning()))
         {
             return EPlayAction::Play;
@@ -876,7 +960,7 @@ int32 AWorkshopPawn::FindCubeFace(const UChildlikeToyScene& Toys) const
     return Result;
 }
 
-void AWorkshopPawn::UpdateInteractionAim()
+void AWorkshopPawn::UpdateInteractionAim(bool bDesktopPointer)
 {
     InteractionOrigin = Camera->GetComponentLocation();
     InteractionDirection = Camera->GetForwardVector();
@@ -941,6 +1025,13 @@ void AWorkshopPawn::UpdateInteractionAim()
             bPointerAim = true;
         }
     }
+    if (bDesktopPointer)
+    {
+        if (const auto* Player = Cast<APlayerController>(GetController()))
+        {
+            bPointerAim = Player->DeprojectMousePositionToWorld(InteractionOrigin,InteractionDirection);
+        }
+    }
     if (bPointerAim != bWasPointer || bScreenPointerActive != bWasScreenPointer)
     {
         DwellSeconds = 0.0f;
@@ -969,8 +1060,12 @@ AWorkshopPawn::EPlayCardLayout AWorkshopPawn::GetPlayCardLayout(const UChildlike
         return EPlayCardLayout::PlaybackPanel;
     }
     const bool bPark = BuilderPanel == EBuilderPanel::Closed && ChainStage == EChainStage::Closed
-        && Trials.Phase == EPhase::Free && !bJourneySummary && HeldToy == INDEX_NONE && !bEmulatorTableCar;
-    return bPark ? EPlayCardLayout::Park : EPlayCardLayout::Standard;
+        && !Toys.IsTableGameOpen() && Trials.Phase == EPhase::Free && !bJourneySummary && HeldToy == INDEX_NONE && !bEmulatorTableCar;
+    if (bPark)
+    {
+        return Now < HomeMenuUntil || !ParkMelody.IsEmpty() ? EPlayCardLayout::Park : EPlayCardLayout::HomeTab;
+    }
+    return EPlayCardLayout::Standard;
 }
 
 void AWorkshopPawn::CollapsePlaybackMenu()
@@ -982,11 +1077,16 @@ void AWorkshopPawn::CollapsePlaybackMenu()
 
 void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
 {
-    UpdateInteractionAim();
+    UpdateInteractionAim(!bUsingXR && Toys.IsTableGameOpen());
     const double Now = GetWorld()->GetTimeSeconds();
     const EPlayCardLayout Layout = GetPlayCardLayout(Toys, Now);
     const bool bPark = Layout == EPlayCardLayout::Park && (!bSimulatingHands || bEmulatorGaze);
-    if (!bPark && !ParkMelody.IsEmpty())
+    const bool bHomeTab = Layout == EPlayCardLayout::HomeTab;
+    const bool bHome = bPark || (bHomeTab && (!bSimulatingHands || bEmulatorGaze));
+    const bool bTopTrial = (Trials.Phase == EPhase::Playing || Trials.Phase == EPhase::Cleared) && Trials.GetToy() == 1;
+    Toys.ShowTopTarget(bHome || bTopTrial, bTopTrial && Trials.IsPrecisionTop(),
+        bTopTrial ? Trials.GetSpinTime()/FWorkshopTrials::TopSeconds : 0.0f);
+    if (!bHome && !ParkMelody.IsEmpty())
     {
         ParkMelody.Reset();
         ParkMelodyStartedAt = -1.0;
@@ -1060,9 +1160,66 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
             ShowWorldAction(Primary, Face, 10 + Active, Center, MoveTemp(Text));
         }
     }
-    if (bPark && !bBusy && ParkMelodyStartedAt < 0.0)
+    if (Toys.IsMarbleOpen() && !Toys.IsMarbleRolling() && Toys.GetMarbleShots() < Toys.MarbleShotLimit)
     {
-        ParkStar = Toys.FindParkStar(AimOrigin, Forward, HiddenStars, Toy == INDEX_NONE ? 310.0 : Depth);
+        for (int32 Lane = 0; Lane < Toys.MarbleLaneCount; ++Lane)
+        {
+            const FVector Launch = Toys.GetMarbleLaunchPoint(Lane);
+            if (Hits(Launch,3.7))
+            {
+                ShowWorldAction(EPlayAction::MarbleRelease,Lane,90+Lane,Launch,TEXT("放玻璃球"));
+                break;
+            }
+        }
+    }
+    if (Toys.IsBowlingOpen() && !Toys.IsBowlingRolling() && !Toys.IsBowlingFinished())
+    {
+        for (int32 Lane = 0; Lane < Toys.BowlingLaneCount; ++Lane)
+        {
+            const FVector Launch = Toys.GetBowlingLaunchPoint(Lane);
+            if (Hits(Launch,3.5))
+            {
+                ShowWorldAction(EPlayAction::BowlingRoll,Lane,100+Lane,Launch,TEXT("滚出球"));
+                break;
+            }
+        }
+    }
+    if (bHome && Toy == INDEX_NONE && !bBusy)
+    {
+        const FVector Bowling = Toys.GetBowlingEntry();
+        const FVector BowlingOffset = Bowling-AimOrigin;
+        const double BowlingDistance = BowlingOffset | Forward;
+        const FVector Entry = Toys.GetMarbleBoardEntry();
+        const FVector Offset = Entry-AimOrigin;
+        const double At = Offset | Forward;
+        if (At > 0 && At < 350 && (Offset-At*Forward).SizeSquared() < FMath::Square(14.0))
+        {
+            ShowWorldAction(EPlayAction::StartMarbles,INDEX_NONE,95,Entry,TEXT("玻璃球挑战"));
+        }
+        else if (BowlingDistance > 0 && BowlingDistance < 350
+            && (BowlingOffset-BowlingDistance*Forward).SizeSquared() < FMath::Square(14.0))
+        {
+            ShowWorldAction(EPlayAction::StartBowling,INDEX_NONE,105,Bowling,TEXT("桌面保龄球"));
+        }
+        else if (Hits(Toys.GetTopTargetCenter(),9.5))
+        {
+            ShowWorldAction(EPlayAction::StartTopChallenge,0,96,Toys.GetTopTargetCenter(),TEXT("陀螺挑战"));
+        }
+    }
+    if (bTopTrial && Trials.Phase == EPhase::Playing && HeldToy == 1 && bEmulatorGaze && Forward.Z < -.06)
+    {
+        const FVector Center = Toys.GetTopTargetCenter();
+        const double Distance = (Center.Z-AimOrigin.Z)/Forward.Z;
+        const FVector Hit = AimOrigin+Forward*Distance;
+        if (Distance > 0.0 && Distance < 265.0 && FMath::Abs(Hit.X-Center.X) < 16.5 && FMath::Abs(Hit.Y-Center.Y) < 17.0)
+        {
+            TopDropPoint = Hit;
+            ShowWorldAction(EPlayAction::TopReleaseAt,INDEX_NONE,97,Hit,TEXT("在此旋转"));
+        }
+    }
+    if (bHome && !bBusy && ParkMelodyStartedAt < 0.0)
+    {
+        ParkStar = Toys.FindParkStar(AimOrigin, Forward, HiddenStars, Key == INDEX_NONE ? 310.0 : Depth);
         if (ParkStar != INDEX_NONE)
         {
             ShowWorldAction(EPlayAction::CollectParkStar, ParkStar, 60 + ParkStar, Toys.GetParkStarCenter(ParkStar),
@@ -1073,11 +1230,11 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
     if (!bSimulatingHands || bEmulatorGaze || bControllingRace)
     {
         const bool bLayoutChanged = Layout != PlayCardLayout;
-        const bool bTab = Layout == EPlayCardLayout::PlaybackTab;
+        const bool bTab = bHomeTab || Layout == EPlayCardLayout::PlaybackTab;
         const bool bRaceTab = bTab && Toys.IsRaceOpen() && bUsingXR
             && (bEmulatorGaze || Hands[0].bTracked || Hands[1].bTracked);
         const bool bAtEdge = bTab || Layout == EPlayCardLayout::PlaybackPanel;
-        if (bLayoutChanged && bTab)
+        if (bLayoutChanged && Layout == EPlayCardLayout::PlaybackTab)
         {
             CollapsePlaybackMenu();
         }
@@ -1093,7 +1250,8 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
         const FRotator Angles = View.Rotator();
         // Only the collapsed tab follows the programmed camera. An open card stays where it was placed.
         const bool bTrackPlaybackView = bTab && bShowcase && IsFollowingShowcase() && FollowRoom != INDEX_NONE;
-        const FQuat CardView = bPark ? FRotator(0, Angles.Yaw, 0).Quaternion()
+        const FQuat CardView = bHomeTab ? FRotator(0, GetActorRotation().Yaw, 0).Quaternion()
+            : bPark ? FRotator(0, Angles.Yaw, 0).Quaternion()
             : bTrackPlaybackView ? FRotator(ViewPitch + FollowHeadPitch, FollowYaw, 0).Quaternion()
             : bAtEdge ? FRotator(Angles.Pitch, Angles.Yaw, 0).Quaternion()
             : bFollowViewPitch ? FRotator(FMath::Clamp(Angles.Pitch, -47.0, 15.0), Angles.Yaw, 0).Quaternion()
@@ -1110,17 +1268,22 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
         const FVector PreviousExtent = CardHalfExtent(PanelRotation, bTab, bPark,bRaceTab) * PreviousScale;
         const bool bBlocked = RoomViewBounds.IsValid
             && (!RoomViewBounds.IsInsideOrOn(CardLocation - PreviousExtent) || !RoomViewBounds.IsInsideOrOn(CardLocation + PreviousExtent));
-        if (!bPlayCardVisible || bLayoutChanged || bTrackPlaybackView || bBlocked || bOutOfView
-            || DistanceToPanel < 38.0 * PreviousScale || Offset.SizeSquared() > FMath::Square(155.0))
+        // The home launcher stays beside the table when the player looks down at a toy.
+        const bool bNeedsRecenter = bHomeTab ? FVector::DistSquared2D(Eye, CardLocation) > FMath::Square(180.0)
+            : bOutOfView || DistanceToPanel < 38.0 * PreviousScale || Offset.SizeSquared() > FMath::Square(155.0);
+        if (!bPlayCardVisible || bLayoutChanged || bTrackPlaybackView || bBlocked || bNeedsRecenter)
         {
             const FVector Anchor = bTrackPlaybackView ? FollowAnchor : Eye;
+            const bool bCubeInHand = HeldToy == 3;
             const FVector CardOffset = bPark ? FVector(88.0, 0, 4.0)
+                : bHomeTab ? FVector(88.0,39.0,20.0)
                 : bAtEdge ? FVector(74.0,32.0,bTab && Toys.IsRaceOpen() ? -16.0 : bTab ? 23.0 : 16.0)
+                : bCubeInHand ? FVector(80.0,-23.0,23.0)
                 : FVector(bFollowViewPitch ? 70.0 : 74.0, 0,
-                bFollowViewPitch ? 13.0 : bKeepCardAboveTable ? 6.5 : 17.0);
+                Toys.IsTableGameOpen() ? 23.0 : bFollowViewPitch ? 13.0 : bKeepCardAboveTable ? 6.5 : 17.0);
             const FVector Delta = CardView.RotateVector(CardOffset);
             const FQuat Rotation = FRotationMatrix::MakeFromXZ(-CardView.GetForwardVector(), FVector::UpVector).ToQuat();
-            const double LayoutScale = bAtEdge ? 0.66 : 1.0;
+            const double LayoutScale = bAtEdge ? 0.66 : bCubeInHand ? .80 : 1.0;
             double Scale = 1.0;
             if (RoomViewBounds.IsValid)
             {
@@ -1144,7 +1307,11 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
         }
 
         FPlayCardContent Card;
-        if (bTab)
+        if (bHomeTab)
+        {
+            Card.Add(TEXT("菜单"), EPlayAction::OpenHomeMenu);
+        }
+        else if (bTab)
         {
             const int32 ArmedRoom = bShowcase ? Toys.GetShowcaseArmedRoom() : INDEX_NONE;
             if (ArmedRoom != INDEX_NONE)
@@ -1222,7 +1389,7 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
             const int32 PerRow = bBottom ? Count - TopCount : TopCount;
             const auto& Choice = Card.Choices[Index];
             const bool bChime = Choice.Action == EPlayAction::PlayParkChime;
-            const double ButtonWidth = bPark ? 26.0 : bTab ? 12.0 : PerRow >= 4 ? 13.6 : PerRow == 3 ? 15.45 : PerRow == 2 ? 19.0 : 23.0;
+            const double ButtonWidth = bPark ? 26.0 : bHomeTab ? 21.0 : bTab ? 12.0 : PerRow >= 4 ? 13.6 : PerRow == 3 ? 15.45 : PerRow == 2 ? 19.0 : 23.0;
             const double Y = bPark ? (Index % 2 == 0 ? 14.0 : -14.0) : (0.5 * (PerRow - 1) - RowIndex) * (ButtonWidth + 1.1);
             const double Z = bPark ? 6.3 - (Index / 2) * 9.6 : bBottom ? -7.6 : 0.4;
             const double ButtonHeight = bPark ? 8.4 : 6.7;
@@ -1287,21 +1454,28 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
                 Depth = PanelDepth - 2.0;
             }
             UpdateParkHint(FocusedTile, Card.Detail, Now);
+            if (FocusedTile != INDEX_NONE && (bPointerAim || bEyeAim))
+            {
+                HomeMenuUntil = Now + 5.0;
+            }
         }
         if (bAtEdge && !bTab && bOverCardControl && Now < PlaybackMenuUntil)
         {
             PlaybackMenuUntil = Now + PlaybackMenuTimeout;
         }
     }
-    Toys.UpdateParkDisplay(bPark, HiddenStars, MelodyStar != INDEX_NONE ? MelodyStar : bOverCardControl ? INDEX_NONE : ParkStar);
+    Toys.UpdateParkDisplay(bHome, HiddenStars, MelodyStar != INDEX_NONE ? MelodyStar : bOverCardControl ? INDEX_NONE : ParkStar);
 
     const int32 NewFocus = bOverCardControl ? INDEX_NONE : Toy;
-    if (NewFocus != FocusedToy && NewFocus != INDEX_NONE)
+    if (NewFocus != INDEX_NONE && WorldCaption.IsEmpty())
     {
         const TCHAR* Prompt = bPointerAim ? bAimToPush ? TEXT("左键推车") : TEXT("左键拿起")
             : bAimToPush ? TEXT("注视车身推车") : bEmulatorGaze ? TEXT("点击玩具拿起")
-            : bSimulatingHands ? TEXT("终端按 E 拿取") : TEXT("按 A、握把键或捏取");
+            : bSimulatingHands ? TEXT("按 E 拿起") : TEXT("按 A、握把键或捏取");
         SetCaption(*ToyLabel, FString::Printf(TEXT("%s\n%s"), Toys.ToyDisplayName(NewFocus), Prompt));
+    }
+    if (NewFocus != FocusedToy && NewFocus != INDEX_NONE)
+    {
         UE_LOG(LogTemp, Display, TEXT("CHILDLIKE FOCUS %s"), ToyName(NewFocus));
     }
     FocusedToy = NewFocus;
@@ -1334,13 +1508,26 @@ void AWorkshopPawn::UpdatePlayCard(UChildlikeToyScene& Toys, float Dt)
     {
         bDwellConsumed = false;
     }
-    const float HoldTime = AimedAction == EPlayAction::ExploreOutdoorPark ? 1.2f : AimedAction == EPlayAction::BuilderPlace ? 0.63f : AimedAction == EPlayAction::Pickup ? 0.55f :
+    const bool bHomeNavigation = AimedAction == EPlayAction::ExploreOutdoorPark || AimedAction == EPlayAction::OpenHomeMenu
+        || AimedAction == EPlayAction::StartBowling || AimedAction == EPlayAction::BowlingRoll || AimedAction == EPlayAction::BowlingReplay
+        || AimedAction == EPlayAction::StartMarbles || AimedAction == EPlayAction::MarbleRelease
+        || AimedAction == EPlayAction::MarbleReplay || AimedAction == EPlayAction::MarbleMode || AimedAction == EPlayAction::LeaveMarbles
+        || AimedAction == EPlayAction::StartTopChallenge || AimedAction == EPlayAction::TopReleaseAt
+        || ((bTopTrial || AimedActionToy == 3) && AimedAction == EPlayAction::Pickup)
+        || AimedAction == EPlayAction::PracticeCube || AimedAction == EPlayAction::FollowCubeGuide
+        || (Trials.IsStandaloneTop() && (AimedAction == EPlayAction::RetryTrial || AimedAction == EPlayAction::LeaveTrials))
+        || AimedAction == EPlayAction::StartRace
+        || (Toys.IsRaceOpen() && (AimedAction == EPlayAction::RacePractice || AimedAction == EPlayAction::RaceGo
+            || AimedAction == EPlayAction::RaceBrake || AimedAction == EPlayAction::RaceRecover
+            || AimedAction == EPlayAction::LeaveRace || AimedAction == EPlayAction::RaceReset
+            || AimedAction == EPlayAction::TogglePlaybackMenu));
+    const float HoldTime = bHomeNavigation ? 1.2f : AimedAction == EPlayAction::BuilderPlace ? 0.63f : AimedAction == EPlayAction::Pickup ? 0.55f :
         AimedAction == EPlayAction::RetryTrial || AimedAction == EPlayAction::LeaveTrials || AimedAction == EPlayAction::LeaveChain
             || AimedAction == EPlayAction::LeaveJourney || AimedAction == EPlayAction::RestartJourney
         ? 0.76f : 0.44f;
     const bool bDeliberateDwell = (bOverCardControl || AimedAction != EPlayAction::Play)
         && AimedAction != EPlayAction::CollectParkStar && AimedAction != EPlayAction::PlayParkChime;
-    const bool bCanDwell = bEmulatorGaze && (bAllowEmulatorDwell || AimedAction == EPlayAction::ExploreOutdoorPark) && !bPointerAim && bCanActivate && bDeliberateDwell && !bDwellConsumed && !bBusy && !bWallFade
+    const bool bCanDwell = bEmulatorGaze && (bAllowEmulatorDwell || bHomeNavigation) && !bPointerAim && bCanActivate && bDeliberateDwell && !bDwellConsumed && !bBusy && !bWallFade
         && GetWorld()->GetTimeSeconds() >= PlayCardReadyAt;
     if (bCanDwell)
     {
@@ -1448,6 +1635,47 @@ void AWorkshopPawn::ActivatePlayAction(UChildlikeToyScene& Toys, EPlayAction Act
     }
     switch (Action)
     {
+    case EPlayAction::StartBowling: EnterTableGame(Toys,true); break;
+    case EPlayAction::BowlingRoll:
+        if (Toys.RollBowlingBall(Toy))
+        {
+            PlayFeedback(EFeedback::Touch,Toys.GetBowlingLaunchPoint(Toy));
+        }
+        break;
+    case EPlayAction::BowlingReplay:
+        if (Toys.IsBowlingOpen() && !Toys.IsBowlingRolling())
+        {
+            Toys.OpenBowling();
+            LastTableGameShot = 0;
+        }
+        break;
+    case EPlayAction::StartMarbles: EnterTableGame(Toys); break;
+    case EPlayAction::LeaveMarbles: ExitTableGame(Toys); break;
+    case EPlayAction::MarbleReplay:
+    case EPlayAction::MarbleMode:
+        if (Toys.IsMarbleOpen())
+        {
+            if (Action == EPlayAction::MarbleMode && Toys.IsMarbleRolling())
+            {
+                break;
+            }
+            if (Action == EPlayAction::MarbleMode)
+            {
+                Toys.SetMarbleObstacleMode(!Toys.IsMarbleObstacleMode());
+            }
+            Toys.OpenMarbles();
+            LastTableGameShot = 0;
+        }
+        break;
+    case EPlayAction::MarbleRelease:
+        if (Toys.ReleaseMarble(Toy))
+        {
+            PlayFeedback(EFeedback::Touch,Toys.GetMarbleLaunchPoint(Toy));
+        }
+        break;
+    case EPlayAction::OpenHomeMenu:
+        HomeMenuUntil = GetWorld()->GetTimeSeconds() + 8.0;
+        break;
     case EPlayAction::TogglePlaybackMenu:
         if (GetWorld()->GetTimeSeconds() < PlaybackMenuUntil)
         {
@@ -1503,6 +1731,18 @@ void AWorkshopPawn::ActivatePlayAction(UChildlikeToyScene& Toys, EPlayAction Act
         PutToyBack(Toys);
         Trials.Start(Toys);
         break;
+    case EPlayAction::StartTopChallenge:
+        if (!bJourneyActive)
+        {
+            PutToyBack(Toys);
+            Trials.StartTopChallenge(Toys, Toy == 1);
+        }
+        break;
+    case EPlayAction::TopReleaseAt:
+#if PLATFORM_ANDROID
+        PlayHeldToyFromGaze(Toys,1,TopDropPoint);
+#endif
+        break;
     case EPlayAction::NextTrial: MoveTrial(Toys, false); break;
     case EPlayAction::RetryTrial: MoveTrial(Toys, true); break;
     case EPlayAction::LeaveTrials:
@@ -1510,7 +1750,7 @@ void AWorkshopPawn::ActivatePlayAction(UChildlikeToyScene& Toys, EPlayAction Act
         Trials.Leave(Toys);
         break;
     case EPlayAction::ScrambleCube: Toys.ScrambleCube(); break;
-    case EPlayAction::PracticeCube: Toys.ScrambleCube(3); break;
+    case EPlayAction::PracticeCube: Toys.StartCubePractice(Toy == 5 ? 5 : 3); break;
     case EPlayAction::UndoCube: Toys.UndoCubeTurn(); break;
     case EPlayAction::YoYoTricks: YoYoPracticePage = YoYoPracticePage == INDEX_NONE ? 0 : INDEX_NONE; break;
     case EPlayAction::YoYoTrickPage: YoYoPracticePage = (YoYoPracticePage + 1) % Toys.YoYoTrickPages; break;
@@ -1542,6 +1782,13 @@ void AWorkshopPawn::ActivatePlayAction(UChildlikeToyScene& Toys, EPlayAction Act
             break;
         }
 #if PLATFORM_ANDROID
+    case EPlayAction::FollowCubeGuide:
+        if (const FIntPoint Hint = Toys.GetCubePracticeHint(); HeldToy == 3 && Hint.X != INDEX_NONE && !Toys.IsCubeTurning())
+        {
+            CubeFace = Hint.X;
+            PlayHeldToyFromGaze(Toys,Hint.Y);
+        }
+        break;
     case EPlayAction::Play:
         if (HeldToy == 3 && Toy != INDEX_NONE)
         {
