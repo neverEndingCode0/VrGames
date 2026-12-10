@@ -398,8 +398,8 @@ void UChildlikeToyScene::BuildWorkshopBackdrop()
         Box(ParkDisplayCar, {4.5, Side * 3.5, -1.1}, {3.3, 1.7, 3.4}, Asphalt);
         Box(ParkDisplayCar, {-4.5, Side * 3.5, -1.1}, {3.3, 1.7, 3.4}, Asphalt);
     }
-    Plate({325, 0, 64}, {94, 123, 5}, Birch);
-    Plate({325, 0, 30}, {61, 112, 64}, Birch);
+    Plate({335, 7, 64}, {118, 141, 5}, Birch);
+    Plate({335, 7, 30}, {106, 133, 64}, Birch);
     for (int32 Band = 0; Band < UE_ARRAY_COUNT(MutedColors); ++Band)
     {
         UInstancedStaticMeshComponent* Tiles = CreatePart<UInstancedStaticMeshComponent>(GetOwner(), WorkshopBackdrop, FVector::ZeroVector);
@@ -413,7 +413,7 @@ void UChildlikeToyScene::BuildWorkshopBackdrop()
             const double Angle = Tile * 0.27;
             const double Radius = 17.0 + Band * 6.2;
             Tiles->AddInstance(FTransform(FRotator(0, FMath::RadiansToDegrees(Angle), 0),
-                FVector(324 + Radius * FMath::Cos(Angle), Radius * FMath::Sin(Angle) - 18, 70.5), FVector(0.020, 0.045, 0.080)));
+                FVector(324 + Radius * FMath::Cos(Angle), Radius * FMath::Sin(Angle) - 20, 70.5), FVector(0.020, 0.045, 0.080)));
         }
     }
     BuildParkStars();

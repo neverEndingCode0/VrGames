@@ -1259,7 +1259,7 @@ void AWorkshopPawn::EnterTableGame(UChildlikeToyScene& Toys, bool bBowling)
     }
     TableGameReturnView = GetActorTransform();
     TableGameReturnCamera = Camera->GetRelativeRotation();
-    const FVector Eye = bBowling ? FVector(211,91,140) : FVector(214,-39,145);
+    const FVector Eye = bBowling ? FVector(211,48,140) : FVector(214,-39,145);
     const FVector Focus = bBowling ? Toys.GetBowlingEntry()+FVector(44,0,0) : Toys.GetMarbleBoardEntry()+FVector(33,0,0);
     const FRotator Look = (Focus-Eye).Rotation();
     if (bUsingXR)

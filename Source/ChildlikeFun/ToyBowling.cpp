@@ -10,7 +10,7 @@
 
 namespace
 {
-const FVector LaneCenter(336, 91, 69.8);
+const FVector LaneCenter(336, 48, 69.8);
 constexpr double BallRadius = 2.15;
 const FVector PinLocations[] = {
     {29,0,0}, {35,-3.5,0}, {35,3.5,0}, {41,-7,0}, {41,0,0}, {41,7,0}
@@ -49,10 +49,9 @@ void UChildlikeToyScene::BuildBowling()
         BowlingSolids.Add(Part);
         return Part;
     };
-    Box(BowlingLane,{0,0,-5.0},{115,46,8},Cabinet);
+    Box(BowlingLane,{0,0,-3.8},{115,46,4.8},Cabinet);
     for (double Side : {-1.0,1.0})
     {
-        Box(BowlingLane,{Side*38,0,-39},{7,40,62},Cabinet);
         Solid({0,Side*19.75,-2.15},{112,6.8,1.8},Rubber);
         Solid({0,Side*23.1,1.5},{114,1.35,8},Cabinet);
         Box(BowlingLane,{0,Side*23.1,5.51},{113,1.0,.22},Brass);
