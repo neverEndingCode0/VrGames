@@ -257,6 +257,7 @@ private:
     void BuildTop();
     void BuildTopTarget();
     void BuildCar();
+    void BuildCarBodyVisual(USceneComponent* Chassis, FColor BodyColor);
     void BuildRaceCourse();
     void SetRaceVisible(bool bVisible);
     void BuildCarGates();

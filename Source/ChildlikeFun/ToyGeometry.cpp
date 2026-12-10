@@ -219,6 +219,17 @@ void UChildlikeToyScene::BuildWorkshopBackdrop()
     {
         return Shape(CubeMesh, WorkshopBackdrop, Position, Size, Material, Rotation);
     };
+    auto* Rounded = LoadObject<UStaticMesh>(nullptr,
+        TEXT("/Game/RealScenery/ParkFittings/RoundedFitting/StaticMeshes/RoundedFitting.RoundedFitting"));
+    const auto Fitting = [&](FVector Position, FVector Size, UMaterialInterface* Material)
+    {
+        return Shape(Rounded ? Rounded : CubeMesh.Get(),WorkshopBackdrop,Position,Size,Material);
+    };
+    auto* CabinetOak = Finish(Oak ? Oak : WorkshopWood.Get(),FColor(194,155,112),.63f);
+    auto* DoorOak = Finish(Oak ? Oak : WorkshopWood.Get(),FColor(215,175,130),.66f);
+    auto* Hardware = Surface(FColor(111,94,77),.42f,.65f);
+    auto* Recess = Surface(FColor(66,51,43),.91f);
+    const FRotator AlongX(90,0,0);
     Plate({82, 0, -2}, {650, 460, 3.5}, Floor);
     Plate({401, 0, 138}, {12, 460, 276}, Walls);
     Plate({-237, 0, 138}, {12, 460, 276}, Walls);
@@ -232,12 +243,19 @@ void UChildlikeToyScene::BuildWorkshopBackdrop()
         Plate({147, Side * 217, 169}, {128, 6, 113}, Birch);
         auto* Window = LoadObject<UMaterialInterface>(nullptr, Side < 0
             ? TEXT("/Game/RealScenery/CourtyardViews/M_Courtyard") : TEXT("/Game/RealScenery/CourtyardViews/M_Pergola"));
-        Plate({147, Side * 213.7, 169}, {118, 1.6, 103}, Window);
-        // Gathered linen hangs ahead of the window reveal, leaving the centre clear.
+        Plate({147,Side*213.7,169},{118,1.6,103},Window ? Window : Blue);
+        // A rod and end caps hold the gathered fabric clear of the glass.
+        Cylinder(WorkshopBackdrop,{147,Side*198.4,230.8},1.12f,145.0f,Hardware,AlongX);
+        for (double Edge : {-1.0,1.0})
+        {
+            Cylinder(WorkshopBackdrop,{147+Edge*73.0,Side*198.4,230.8},1.75f,2.4f,Hardware,AlongX);
+        }
+        // The room-facing surface uses a consistent triangle winding and cloth tangent basis.
         for (double Edge : {-1.0, 1.0})
         {
             TArray<FVector> Points, Normals;
             TArray<FVector2D> UV;
+            TArray<FProcMeshTangent> Tangents;
             TArray<int32> Faces;
             for (int32 Row = 0; Row <= 5; ++Row)
             {
@@ -246,19 +264,33 @@ void UChildlikeToyScene::BuildWorkshopBackdrop()
                 {
                     const double U = Col / 32.0;
                     const double Wave = U * UE_DOUBLE_TWO_PI * 4;
-                    Points.Emplace(147 + Edge * (70 - U * (22 + 8 * V)), Side * (207 + (2.4 + V) * FMath::Cos(Wave)),
+                    Points.Emplace(147 + Edge * (70 - U * (22 + 8 * V)), Side * (200 + (2.4 + V) * FMath::Cos(Wave)),
                         230 - V * (145 + 1.6 * FMath::Cos(Wave)));
-                    Normals.Emplace(Edge * 0.7 * FMath::Sin(Wave), -Side, 0);
-                    UV.Emplace(U * 0.35, V * 2);
+                    const double WaveRate = UE_DOUBLE_TWO_PI*4;
+                    const FVector Warp(-Edge*(22+8*V),-Side*(2.4+V)*WaveRate*FMath::Sin(Wave),
+                        V*1.6*WaveRate*FMath::Sin(Wave));
+                    const FVector Weft(-Edge*U*8,Side*FMath::Cos(Wave),-145-1.6*FMath::Cos(Wave));
+                    const bool bFlip = Edge*Side < 0.0;
+                    const FVector Normal = FVector::CrossProduct(Warp,Weft).GetSafeNormal();
+                    Normals.Add(bFlip ? -Normal : Normal);
+                    Tangents.Emplace(Warp.GetSafeNormal(),!bFlip);
+                    UV.Emplace(U*.35,V*2);
                     if (Col && Row)
                     {
-                        int32 I = Row * 33 + Col;
-                        Faces.Append({I-34,I-1,I,I-34,I,I-33,I-34,I,I-1,I-34,I-33,I});
+                        const int32 I = Row*33+Col;
+                        if (bFlip)
+                        {
+                            Faces.Append({I-34,I-33,I,I-34,I,I-1});
+                        }
+                        else
+                        {
+                            Faces.Append({I-34,I-1,I,I-34,I,I-33});
+                        }
                     }
                 }
             }
             auto* Curtain = CreatePart<UProceduralMeshComponent>(GetOwner(), WorkshopBackdrop, FVector::ZeroVector);
-            Curtain->CreateMeshSection_LinearColor(0, Points, Faces, Normals, UV, {}, {}, false);
+            Curtain->CreateMeshSection_LinearColor(0,Points,Faces,Normals,UV,{},Tangents,false);
             Curtain->SetMaterial(0, Cushion);
             Curtain->SetCollisionEnabled(ECollisionEnabled::NoCollision);
             Curtain->RegisterComponent();
@@ -327,19 +359,28 @@ void UChildlikeToyScene::BuildWorkshopBackdrop()
     Plate({252.8, -147, 152}, {0.8, 73, 37}, Blue);
     Cylinder(WorkshopBackdrop, {252.2, -166, 159}, 5.5f, 0.8f, Gold, FRotator(90, 0, 0));
     Plate({252, -147, 142}, {1, 73, 10}, Jade);
-    UStaticMesh* Foliage = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
     for (int32 Shelf = 0; Shelf < 2; ++Shelf)
     {
         const double Z = 117 + 42 * Shelf;
-        Plate({248, 146, Z}, {19, 89, 3}, Birch);
+        Fitting({245,146,Z},{26,89,3.8},CabinetOak);
+        for (double BracketY : {113.0,177.0})
+        {
+            Plate({254,BracketY,Z-6.2},{4.2,3.6,10},Hardware);
+        }
         for (int32 Book = 0; Book < 5; ++Book)
         {
-            const double Height = 15 + ((Book + Shelf) % 3) * 3;
-            Plate({247, 120 + Book * 5, Z + 1.5 + Height / 2}, {12, 4.5, Height},
-                MutedColors[(Book + Shelf) % UE_ARRAY_COUNT(MutedColors)]);
+            const double Height = 15+((Book+Shelf)%3)*3;
+            const double Thickness = 3.5+(Book%3)*.55;
+            const FVector Spine(245,118+Book*5.2,Z+1.9+Height*.5);
+            auto* Cover = MutedColors[(Book+Shelf)%UE_ARRAY_COUNT(MutedColors)];
+            Fitting(Spine,{12.8,Thickness,Height},Cover);
+            Plate(Spine+FVector(2.4,0,.3),{9.1,Thickness-.58,Height-1.1},Cream);
+            Plate(Spine+FVector(-6.43,0,Height*.24),{.08,Thickness*.74,.34},Gold);
         }
-        Cylinder(WorkshopBackdrop, {245, 168, Z + 7.5}, 6.5f, 12, Cream);
-        Shape(Foliage, WorkshopBackdrop, {245, 168, Z + 19}, {17, 18, 18}, Jade);
+        PlaceSceneryProp(WorkshopBackdrop,TEXT("/Game/RealScenery/Houseplant/potted_plant_02/StaticMeshes/potted_plant_02_pot"),
+            {242,170,Z+1.9},Shelf == 0 ? 37 : -29,Shelf == 0 ? .17f : .14f);
+        PlaceSceneryProp(WorkshopBackdrop,TEXT("/Game/RealScenery/Houseplant/potted_plant_02/StaticMeshes/potted_plant_02_leaves"),
+            {242,170,Z+1.9},Shelf == 0 ? 37 : -29,Shelf == 0 ? .17f : .14f);
     }
     // Reading nook along the living-room window. Keep the central play area clear.
     PlaceSceneryProp(WorkshopBackdrop, TEXT("/Game/RealScenery/Sofa/sofa_03/StaticMeshes/sofa_03"), {147,-163,1}, 180, 0.69f);
@@ -376,30 +417,76 @@ void UChildlikeToyScene::BuildWorkshopBackdrop()
     Cylinder(WorkshopBackdrop, {241, -180, 74}, 2, 140, Birch);
     Cylinder(WorkshopBackdrop, {241, -180, 151}, 21, 28, Cream);
     Plate({169, 138, 0.7}, {139, 97, 1.2}, Blue);
-    Plate({151, 147, 51}, {102, 64, 43}, Blue);
-    Plate({151, 147, 75}, {114, 73, 5}, Birch);
-    Plate({151, 147, 78}, {103, 62, 1.4}, Asphalt);
-    Plate({151, 147, 79}, {44, 24, 1.1}, Jade);
+    Fitting({151,147,51},{102,64,43},CabinetOak);
+    Fitting({151,147,75},{114,73,5},DoorOak);
+    for (double Side : {-1.0,1.0})
+    {
+        Fitting({101,147+Side*15.4,52},{2.7,29.5,35},Blue);
+        Cylinder(WorkshopBackdrop,{98.4,147+Side*5.4,58},.85f,2.4f,Hardware,AlongX);
+    }
+    for (double X : {108.0,194.0})
+    {
+        for (double Y : {123.0,171.0})
+        {
+            Fitting({X,Y,15.1},{7,7,29},CabinetOak);
+        }
+    }
+    Fitting({151,147,77.9},{103,62,1.4},Jade);
+    constexpr int32 TrackSections = 32;
+    for (int32 Section = 0; Section < TrackSections; ++Section)
+    {
+        const auto TrackPoint = [](int32 Index)
+        {
+            const double Angle = UE_DOUBLE_TWO_PI*Index/TrackSections;
+            return FVector(151+42*FMath::Cos(Angle),147+22*FMath::Sin(Angle),79.1);
+        };
+        const FVector A = TrackPoint(Section);
+        const FVector B = TrackPoint(Section+1);
+        const FVector Tangent = B-A;
+        const FVector Between = (A+B)*.5;
+        const FVector Across = FVector::CrossProduct(FVector::UpVector,Tangent.GetSafeNormal());
+        Plate(Between,{Tangent.Size()+1.9,10.0,.46},Asphalt,Tangent.Rotation())->SetCastShadow(false);
+        for (double Side : {-1.0,1.0})
+        {
+            Plate(Between+Across*(Side*4.72)+FVector(0,0,.30),{Tangent.Size()+.65,.82,.17},
+                Section%2 ? Red : Cream,Tangent.Rotation())->SetCastShadow(false);
+        }
+    }
     for (double Side : {-1.0, 1.0})
     {
         Plate({151, 147 + Side * 29, 80}, {98, 3.4, 3.0}, Cream);
         Plate({151 + Side * 51, 147, 80}, {3.4, 58, 3.0}, Red);
     }
-    for (int32 Tile = 0; Tile < 4; ++Tile)
+    for (int32 Tile = 0; Tile < 8; ++Tile)
     {
-        Plate({141.0 + (Tile / 2) * 5.0, 124.5 + (Tile % 2) * 5.0, 78.8},
-            {5.0, 5.0, 0.3}, Tile == 0 || Tile == 3 ? Cream : Asphalt)->SetCastShadow(false);
+        Plate({151+(Tile/4)*1.45,125.0+(Tile%4-1.5)*1.45,79.42},{1.45,1.45,.08},
+            (Tile/4+Tile%4)%2 ? Asphalt : Cream)->SetCastShadow(false);
     }
-    ParkDisplayCar = Pivot({193, 147, 82}, WorkshopBackdrop);
-    Box(ParkDisplayCar, FVector::ZeroVector, {14, 7, 4}, Red);
-    Box(ParkDisplayCar, {-1, 0, 3}, {7, 6, 3}, Cream);
-    for (double Side : {-1.0, 1.0})
+    ParkDisplayCar = Pivot({193,147,81.5},WorkshopBackdrop);
+    ParkDisplayCar->SetRelativeScale3D(FVector(.71));
+    BuildCarBodyVisual(ParkDisplayCar,FColor(172,63,47));
+    auto* ModelRubber = Surface(FColor(31,30,29),.88f);
+    const FVector2D ModelTire[] = {{0,-.9},{2.1,-.9},{2.51,-.62},{2.52,.6},{2.15,.91},{0,.91}};
+    for (double Side : {-1.0,1.0})
     {
-        Box(ParkDisplayCar, {4.5, Side * 3.5, -1.1}, {3.3, 1.7, 3.4}, Asphalt);
-        Box(ParkDisplayCar, {-4.5, Side * 3.5, -1.1}, {3.3, 1.7, 3.4}, Asphalt);
+        for (double X : {-6.2,6.2})
+        {
+            auto* Wheel = Lathe(ParkDisplayCar,{X,Side*5.55,-.58},ModelTire,ModelRubber);
+            Wheel->SetRelativeRotation(FRotator(0,0,90));
+            Cylinder(Wheel,{0,0,Side*.92},1.58f,.18f,Hardware);
+            Cylinder(Wheel,{0,0,Side*1.04},.44f,.14f,Cream);
+        }
     }
-    Plate({335, 7, 64}, {118, 141, 5}, Birch);
-    Plate({335, 7, 30}, {106, 133, 64}, Birch);
+    Fitting({335,7,64},{118,141,5},DoorOak);
+    Fitting({335,7,32},{106,133,57},CabinetOak);
+    Plate({332,7,4.5},{95,123,9},Recess);
+    for (double Y : {-35.5,7.0,49.5})
+    {
+        Fitting({281.5,Y,35},{3.1,41.4,47},DoorOak);
+        Cylinder(WorkshopBackdrop,{278.5,Y-6.0,49},.88f,3.3f,Hardware,AlongX);
+        Cylinder(WorkshopBackdrop,{278.5,Y+6.0,49},.88f,3.3f,Hardware,AlongX);
+        Cylinder(WorkshopBackdrop,{276.9,Y,49},.76f,14.6f,Hardware,FRotator(0,0,90));
+    }
     for (int32 Band = 0; Band < UE_ARRAY_COUNT(MutedColors); ++Band)
     {
         UInstancedStaticMeshComponent* Tiles = CreatePart<UInstancedStaticMeshComponent>(GetOwner(), WorkshopBackdrop, FVector::ZeroVector);
@@ -515,7 +602,7 @@ void UChildlikeToyScene::UpdateParkDisplay(bool bShow, uint8 Collected, int32 Fo
     {
         double Sin, Cos;
         FMath::SinCos(&Sin, &Cos, Time * 0.88);
-        ParkDisplayCar->SetRelativeLocationAndRotation(FVector(151 + 42 * Cos, 147 + 22 * Sin, 82),
+        ParkDisplayCar->SetRelativeLocationAndRotation(FVector(151 + 42 * Cos, 147 + 22 * Sin, 81.5),
             FVector(-42 * Sin, 22 * Cos, 0).Rotation());
     }
     for (int32 Index = 0; Index < ParkStars.Num(); ++Index)
@@ -781,13 +868,6 @@ void UChildlikeToyScene::ShowTopTarget(bool bVisible, bool bPrecision, float Pro
 
 void UChildlikeToyScene::BuildCar()
 {
-    UMaterialInterface* Cream = Surface(FColor(244, 224, 183), 0.69f);
-    UMaterialInterface* Paintwork = Surface(FColor(234, 112, 36), 0.24f, 0.30f);
-    UMaterialInterface* Bumper = Surface(FColor(38, 41, 43), 0.64f);
-    UMaterialInterface* Rubber = Surface(FColor(30, 30, 32), 0.89f);
-    UMaterialInterface* Hubs = Surface(FColor(173, 184, 188), 0.44f, 0.58f);
-    UMaterialInterface* Glass = Surface(FColor(37, 68, 84), 0.17f, 0.43f);
-    UMaterialInterface* Tail = Surface(FColor(188, 38, 27), 0.22f);
     CarStart = TabletopPlacement(2);
     CarBody = CollisionBox(CarStart, {9.55, 5.1, 2.1});
     CarBody->SetMassOverrideInKg(NAME_None, 0.19f);
@@ -802,7 +882,61 @@ void UChildlikeToyScene::BuildCar()
     CarRoof->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
     CarRoof->RegisterComponent();
 
+    BuildCarBodyVisual(CarBody,FColor(234,112,36));
     USceneComponent* Chassis = CarBody;
+    auto* Rubber = Surface(FColor(30,30,32),.89f);
+    auto* Hubs = Surface(FColor(173,184,188),.44f,.58f);
+    auto* Bumper = Surface(FColor(38,41,43),.64f);
+    const FVector2D Tire[] = {{0,-1.07},{2.24,-1.07},{2.52,-.73},{2.52,-.39},{2.46,-.32},
+        {2.46,-.26},{2.52,-.21},{2.52,.21},{2.46,.26},{2.46,.32},{2.52,.39},
+        {2.52,.73},{2.24,1.07},{0,1.07}};
+    int32 Index = 0;
+    for (double Side : {-1.0, 1.0})
+    {
+        for (double Offset : {6.2, -6.2})
+        {
+            const FVector Position(Offset, Side * 5.55, -0.58);
+            UProceduralMeshComponent* Wheel = Lathe(Chassis, Position, Tire, Rubber, true);
+            Wheel->SetRelativeRotation(FRotator(0, 0, 90));
+            Wheel->SetMassOverrideInKg(NAME_None, 0.017f);
+            Wheel->SetAngularDamping(0.35f);
+            Wheel->BodyInstance.bUseCCD = true;
+            SetContactMaterial(Wheel, 0.79f, 0.17f);
+            Cylinder(Wheel, {0, 0, Side * 1.10}, 1.67f, 0.22f, Hubs);
+            Cylinder(Wheel, {0, 0, Side * 1.23}, 1.32f, 0.10f, Bumper);
+            for (int32 Spoke = 0; Spoke < 5; ++Spoke)
+            {
+                const FRotator SpokeRotation(0, 72.0 * Spoke, 0);
+                auto* Rib = Box(Wheel, SpokeRotation.Vector() * 0.77 + FVector(0, 0, Side * 1.31),
+                    {1.08, 0.21, 0.12}, Hubs);
+                Rib->SetRelativeRotation(SpokeRotation);
+            }
+            Cylinder(Wheel, {0, 0, Side * 1.36}, 0.40f, 0.13f, Hubs);
+
+            UPhysicsConstraintComponent* Axle = CreatePart<UPhysicsConstraintComponent>(GetOwner(), Chassis,
+                Position, FRotator(0, 90, 0));
+            Axle->SetLinearXLimit(LCM_Locked, 0);
+            Axle->SetLinearYLimit(LCM_Locked, 0);
+            Axle->SetLinearZLimit(LCM_Locked, 0);
+            Axle->SetAngularSwing1Limit(ACM_Locked, 0);
+            Axle->SetAngularSwing2Limit(ACM_Locked, 0);
+            Axle->SetAngularTwistLimit(ACM_Free, 0);
+            Axle->SetDisableCollision(true);
+            Axle->RegisterComponent();
+            Wheels[Index] = Wheel;
+            Axles[Index] = Axle;
+            WheelMounts[Index++] = Wheel->GetRelativeTransform();
+        }
+    }
+}
+
+void UChildlikeToyScene::BuildCarBodyVisual(USceneComponent* Chassis,FColor BodyColor)
+{
+    auto* Cream = Surface(FColor(244,224,183),.69f);
+    auto* Paintwork = Surface(BodyColor,.24f,.30f);
+    auto* Bumper = Surface(FColor(38,41,43),.64f);
+    auto* Glass = Surface(FColor(37,68,84),.17f,.43f);
+    auto* Tail = Surface(FColor(188,38,27),.22f);
     struct FCarSection { double X, HalfWidth, Lower, Crown; };
     const auto MakeShell = [&](TConstArrayView<FCarSection> Sections, UMaterialInterface* Material)
     {
@@ -881,51 +1015,20 @@ void UChildlikeToyScene::BuildCar()
     Box(Chassis, {-9.49, 0, -0.58}, {1.02, 9.50, 1.17}, Bumper);
     Box(Chassis, {9.84, 0, 0.24}, {0.24, 4.15, 0.86}, Bumper);
     Box(Chassis, {-10.04, 0, 0.49}, {0.18, 2.1, 0.58}, Cream);
-    const FVector2D Tire[] = {{0,-1.07},{2.24,-1.07},{2.52,-.73},{2.52,-.39},{2.46,-.32},
-        {2.46,-.26},{2.52,-.21},{2.52,.21},{2.46,.26},{2.46,.32},{2.52,.39},
-        {2.52,.73},{2.24,1.07},{0,1.07}};
-    int32 Index = 0;
-    for (double Side : {-1.0, 1.0})
+    for (double Offset : {-.24,.02,.24})
+    {
+        Box(Chassis,{9.972,0,Offset},{.055,3.55,.075},Glass);
+    }
+    for (double Side : {-1.0,1.0})
     {
         Cylinder(Chassis, {9.54, Side * 3.55, 0.91}, 1.08f, 0.6f, Bumper, FRotator(90, 0, 0));
         Cylinder(Chassis, {9.87, Side * 3.55, 0.91}, 0.83f, 0.13f, Cream, FRotator(90, 0, 0));
         Box(Chassis, {-9.70, Side * 3.31, 0.79}, {0.40, 2.02, 0.75}, Tail);
         Box(Chassis, {-0.8, Side * 5.03, -0.08}, {6.3, 0.22, 0.46}, Cream);
         Box(Chassis, {-1.75, Side * 4.77, 2.26}, {1.25, 0.32, 0.18}, Bumper);
-        for (double Offset : {6.2, -6.2})
-        {
-            const FVector Position(Offset, Side * 5.55, -0.58);
-            UProceduralMeshComponent* Wheel = Lathe(Chassis, Position, Tire, Rubber, true);
-            Wheel->SetRelativeRotation(FRotator(0, 0, 90));
-            Wheel->SetMassOverrideInKg(NAME_None, 0.017f);
-            Wheel->SetAngularDamping(0.35f);
-            Wheel->BodyInstance.bUseCCD = true;
-            SetContactMaterial(Wheel, 0.79f, 0.17f);
-            Cylinder(Wheel, {0, 0, Side * 1.10}, 1.67f, 0.22f, Hubs);
-            Cylinder(Wheel, {0, 0, Side * 1.23}, 1.32f, 0.10f, Bumper);
-            for (int32 Spoke = 0; Spoke < 5; ++Spoke)
-            {
-                const FRotator SpokeRotation(0, 72.0 * Spoke, 0);
-                auto* Rib = Box(Wheel, SpokeRotation.Vector() * 0.77 + FVector(0, 0, Side * 1.31),
-                    {1.08, 0.21, 0.12}, Hubs);
-                Rib->SetRelativeRotation(SpokeRotation);
-            }
-            Cylinder(Wheel, {0, 0, Side * 1.36}, 0.40f, 0.13f, Hubs);
-
-            UPhysicsConstraintComponent* Axle = CreatePart<UPhysicsConstraintComponent>(GetOwner(), Chassis,
-                Position, FRotator(0, 90, 0));
-            Axle->SetLinearXLimit(LCM_Locked, 0);
-            Axle->SetLinearYLimit(LCM_Locked, 0);
-            Axle->SetLinearZLimit(LCM_Locked, 0);
-            Axle->SetAngularSwing1Limit(ACM_Locked, 0);
-            Axle->SetAngularSwing2Limit(ACM_Locked, 0);
-            Axle->SetAngularTwistLimit(ACM_Free, 0);
-            Axle->SetDisableCollision(true);
-            Axle->RegisterComponent();
-            Wheels[Index] = Wheel;
-            Axles[Index] = Axle;
-            WheelMounts[Index++] = Wheel->GetRelativeTransform();
-        }
+        Box(Chassis,{1.98,Side*3.85,2.77},{.41,1.17,.27},Bumper);
+        Box(Chassis,{1.74,Side*4.44,2.86},{.88,.86,.39},Paintwork);
+        Box(Chassis,{1.29,Side*4.44,2.86},{.07,.71,.28},Glass);
     }
 }
 

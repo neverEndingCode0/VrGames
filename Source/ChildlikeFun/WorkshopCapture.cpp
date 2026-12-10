@@ -57,6 +57,27 @@ void AWorkshopGameMode::UpdateCapture(float Dt)
         }
     }
 
+    if (FParse::Param(FCommandLine::Get(),TEXT("ChildlikeCaptureHomeDetail")))
+    {
+        const FVector Eyes[] = {{-30,0,151},{64,54,138},{170,118,140},{210,39,137}};
+        const FVector Points[] = {{219,3,113},{190,145,106},{204,209,174},{323,38,88}};
+        constexpr int32 FramesPerView = 15;
+        const int32 Index = CaptureFrame/FramesPerView;
+        if (Index == UE_ARRAY_COUNT(Eyes))
+        {
+            FPlatformMisc::RequestExit(false);
+            return;
+        }
+        View(Eyes[Index],Points[Index]);
+        if (CaptureFrame%FramesPerView == FramesPerView-1)
+        {
+            const FString Path = CaptureDirectory/FString::Printf(TEXT("home-%02d.png"),Index);
+            FScreenshotRequest::RequestScreenshot(Path,false,false);
+        }
+        ++CaptureFrame;
+        return;
+    }
+
     if (FParse::Param(FCommandLine::Get(), TEXT("ChildlikeCaptureMelody")))
     {
         View(FVector(-65, 0, 150), FVector(156, 0, 132));
